@@ -1,3 +1,21 @@
+#if defined(GAME_TOMODACHI)
+/* Included only by nvn_mtl.m. Encode stage (TOTK_RENDER_STREAM=1, runtime `flag render_stream 0|1`): the Metal render
+   encoder of every render pass is created, fed and ended by one persistent worker thread ("B"); the replay thread ("A")
+   keeps the NVN state, the resource resolution, the argument-block writes, blits, dispatches and commits, and only
+   joins B (rs_sync) where it must touch the command buffer itself. 2026-10-16, replacing the 2026-10-16 morning version
+   (S017) that handed the encoder over from the 16th draw of a pass, woke the worker with a condition variable at every
+   pass and joined it at every pass end: measured replay 4.90 -> 5.28 ms, i.e. the waits cost more than the driver calls
+   they moved (analysis/s0a-*).
+   - A sees a sentinel object as `g_enc` while B owns a pass; the enc_r_* wrappers turn calls on the sentinel into packets.
+   - Packets travel through the single-producer / single-consumer FIFO; draws publish, so B sees whole draws.
+   - B spins while packets keep coming and sleeps on a semaphore after RS_SPIN_NS of nothing; A signals it when it
+     publishes to a sleeping B (store / fence / load on both sides, so a wake-up cannot be lost).
+   - rs_sync() (A) waits until B consumed everything: before any encoder A opens on the command buffer itself, before a
+     command buffer is ended / committed, and at the end of the submission. It spins; B is awake by then.
+   - Objects: pipeline / depth-stencil states and the pass descriptor are retained for the packet and released by B
+     after use (probes build pipeline states that go away right after the pass; the game's live in caches).
+   No GPU ordering, resource retirement or uniform snapshot policy changes: B only encodes what A decided, in A's order. */
+#else
 #if defined(GAME_W3)
 /* Included only by nvn_mtl.m. Encode stage (TOTK_RENDER_STREAM=1, runtime `flag render_stream 0|1`): the Metal render
    encoder of every render pass is created, fed and ended by one persistent worker thread ("B"); the replay thread ("A")
@@ -52,6 +70,7 @@
    No GPU ordering, resource retirement or uniform snapshot policy changes: B only encodes what A decided, in A's order. */
 #endif
 #endif
+#endif
 #include "nvn_encode_fifo.h"
 #include <TargetConditionals.h>
 #include <sched.h>
@@ -60,6 +79,14 @@
 enum {
     RS_PSO, RS_DSS, RS_VIEWPORT, RS_SCISSOR, RS_CULL, RS_WINDING, RS_FILL,
     RS_BIAS, RS_CLIP, RS_STENCIL, RS_BLEND, RS_VISIBILITY, RS_ADDRESS,
+#if defined(GAME_TOMODACHI)
+    RS_DRAW, RS_INSTANCED, RS_INDEXED, RS_STORE,
+    RS_BEGIN,   /* u[0] = retained MTL4RenderPassDescriptor, u[1] = vertex table, u[2] = fragment table, u[3] = command buffer, u[4] = barrier at start, u[5] = visibility options */
+    RS_END,     /* end the encoder (barrier at end if u[0], visibility options u[1]) */
+#if DM_NVN_M3
+    RS_USE_RESOURCE, /* retained resource, usage, stages; Metal 3 indirect hazard tracking */
+#endif
+#else
 #if defined(GAME_W3)
     RS_DRAW, RS_INSTANCED, RS_INDEXED, RS_STORE, RS_INDIRECT,   /* RS_INDIRECT: u[0] primitive, u[1] the arguments' GPU address (tessellation, nvn_tess_rt.inc) */
     RS_BEGIN,   /* u[0] = retained MTL4RenderPassDescriptor, u[1] = vertex table, u[2] = fragment table, u[3] = command buffer, u[4] = barrier at start, u[5] = visibility options */
@@ -89,6 +116,7 @@ enum {
 #endif
 #endif
     RS_END,     /* end the encoder (barrier at end if u[0], visibility options u[1]) */
+#endif
 };
 enum { RS_SPIN_NS = 20000 };    /* 20 us (was 200 us until 2026-11-24): measured on Tears of the Kingdom, Breath of the Wild and Ocarina of Time, where the frame rate was the same and the stage spun less; not measured on this game */   /* B waits (wfe) this long on an empty queue before sleeping on the semaphore. During a replay A never pauses
                                    for that long, so B sleeps in the frame gap and wakes (~30 us) at the next submission. The waits are wfe / sev,
@@ -109,6 +137,9 @@ int mfx_enabled(void);
 static int rs_enabled(void) {
     int v = atomic_load_explicit(&g_rs_on, memory_order_relaxed);
     if (v < 0) {
+#if defined(GAME_TOMODACHI)
+        const char *e = getenv("TOTK_RENDER_STREAM"); int expected = -1;
+#else
 #if defined(GAME_W3)
         const char *e = getenv("TOTK_RENDER_STREAM"); int expected = -1;
 #else
@@ -116,6 +147,7 @@ static int rs_enabled(void) {
         const char *e = getenv("PSV_RENDER_STREAM"); int expected = -1;
 #else
         const char *e = getenv("TOTK_RENDER_STREAM"); int expected = -1;
+#endif
 #endif
 #endif
         /* Mac default on (2026-10-16: replay -18%, frame -3..5%, 30-minute soak clean); iOS off (A15: two performance cores). */
@@ -127,6 +159,9 @@ static int rs_enabled(void) {
 static inline uint64_t rs_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static void rs_apply(id<MTL4RenderCommandEncoder> *enc, id<MTL4ArgumentTable> *vt, id<MTL4ArgumentTable> *ft, const nvn_encode_packet *p) {
     const uint64_t *u = p->u; id<MTL4RenderCommandEncoder> e = *enc;
+#if defined(GAME_TOMODACHI)
+    if (g_rs_probe_negative && (p->op == RS_DRAW || p->op == RS_INSTANCED || p->op == RS_INDEXED)) return;
+#else
 #if defined(GAME_W3)
     if (g_rs_probe_negative && (p->op == RS_DRAW || p->op == RS_INSTANCED || p->op == RS_INDEXED)) return;
 #else
@@ -140,6 +175,7 @@ static void rs_apply(id<MTL4RenderCommandEncoder> *enc, id<MTL4ArgumentTable> *v
 #endif
 #endif
 #endif
+#endif
     if (p->op != RS_BEGIN && !e) MDIE("render stream packet %llu without an encoder", (unsigned long long)p->op);
     switch (p->op) {
         case RS_BEGIN: {
@@ -149,6 +185,20 @@ static void rs_apply(id<MTL4RenderCommandEncoder> *enc, id<MTL4ArgumentTable> *v
             *vt = (__bridge id<MTL4ArgumentTable>)(void *)(uintptr_t)u[1]; *ft = (__bridge id<MTL4ArgumentTable>)(void *)(uintptr_t)u[2];
             e = [cb renderCommandEncoderWithDescriptor:d];
             if (!e) MDIE("render stream: renderCommandEncoderWithDescriptor failed");
+#if defined(GAME_TOMODACHI)
+            if (u[4] == 2) {   /* TOTK_BARRIER_NARROW: copies / compute order before every stage; earlier render work only before our fragment stage (the vertex stage overlaps the previous pass's fragment work) */
+#if DM_NVN_M3
+                ((void)0);
+                ((void)0);
+            } else if (u[4]) ((void)0);
+            m3_attach(*vt, e, M3_STAGE_VERTEX); m3_attach(*ft, e, M3_STAGE_FRAGMENT);
+#else
+                [e barrierAfterQueueStages:MTLStageBlit | MTLStageDispatch beforeStages:MTLStageVertex | MTLStageFragment visibilityOptions:(MTL4VisibilityOptions)u[5]];
+                [e barrierAfterQueueStages:MTLStageVertex | MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:(MTL4VisibilityOptions)u[5]];
+            } else if (u[4]) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:(MTL4VisibilityOptions)u[5]];
+            [e setArgumentTable:*vt atStages:MTLRenderStageVertex]; [e setArgumentTable:*ft atStages:MTLRenderStageFragment];
+#endif
+#else
 #if defined(GAME_W3)
             if (u[4] == 2) {   /* TOTK_BARRIER_NARROW: copies / compute order before every stage; earlier render work only before our fragment stage (the vertex stage overlaps the previous pass's fragment work) */
 #else
@@ -162,10 +212,20 @@ static void rs_apply(id<MTL4RenderCommandEncoder> *enc, id<MTL4ArgumentTable> *v
                 [e barrierAfterQueueStages:MTLStageVertex | MTLStageFragment beforeStages:MTLStageFragment visibilityOptions:(MTL4VisibilityOptions)u[5]];
             } else if (u[4]) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:(MTL4VisibilityOptions)u[5]];
             [e setArgumentTable:*vt atStages:MTLRenderStageVertex]; [e setArgumentTable:*ft atStages:MTLRenderStageFragment];
+#endif
             CFRelease((CFTypeRef)(uintptr_t)u[0]);
             *enc = e; atomic_fetch_add_explicit(&g_rs_b_passes, 1, memory_order_relaxed);
             break; }
         case RS_END:
+#if defined(GAME_TOMODACHI)
+#if DM_NVN_M3
+            if (u[0] == 2) ((void)0);   /* TOTK_BARRIER_NARROW: later vertex stages do not wait */
+            else if (u[0]) ((void)0);
+#else
+            if (u[0] == 2) [e barrierAfterStages:MTLStageVertex | MTLStageFragment beforeQueueStages:MTLStageFragment | MTLStageBlit | MTLStageDispatch visibilityOptions:(MTL4VisibilityOptions)u[1]];   /* TOTK_BARRIER_NARROW: later vertex stages do not wait */
+            else if (u[0]) [e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:(MTL4VisibilityOptions)u[1]];
+#endif
+#else
 #if defined(GAME_W3)
             if (u[0] == 2) [e barrierAfterStages:MTLStageVertex | MTLStageFragment beforeQueueStages:MTLStageFragment | MTLStageBlit | MTLStageDispatch visibilityOptions:(MTL4VisibilityOptions)u[1]];   /* TOTK_BARRIER_NARROW: later vertex stages do not wait */
 #else
@@ -176,6 +236,7 @@ static void rs_apply(id<MTL4RenderCommandEncoder> *enc, id<MTL4ArgumentTable> *v
 #endif
 #endif
             else if (u[0]) [e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:(MTL4VisibilityOptions)u[1]];
+#endif
             [e endEncoding]; *enc = nil; break;
         case RS_PSO: [e setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)(void *)(uintptr_t)u[0]]; if (u[0]) CFRelease((CFTypeRef)(uintptr_t)u[0]); break;
         case RS_DSS: [e setDepthStencilState:(__bridge id<MTLDepthStencilState>)(void *)(uintptr_t)u[0]]; if (u[0]) CFRelease((CFTypeRef)(uintptr_t)u[0]); break;
@@ -190,8 +251,24 @@ static void rs_apply(id<MTL4RenderCommandEncoder> *enc, id<MTL4ArgumentTable> *v
         case RS_BLEND: { float v[4]; memcpy(v, u, sizeof v); [e setBlendColorRed:v[0] green:v[1] blue:v[2] alpha:v[3]]; break; }
         case RS_VISIBILITY: [e setVisibilityResultMode:(MTLVisibilityResultMode)u[0] offset:(NSUInteger)u[1]]; break;
         case RS_ADDRESS: [(u[0] ? *ft : *vt) setAddress:u[2] atIndex:(NSUInteger)u[1]]; break;
+#if defined(GAME_TOMODACHI)
+#if DM_NVN_M3
+        case RS_USE_RESOURCE: {
+            id<MTLResource> resource = CFBridgingRelease((void *)(uintptr_t)u[0]);
+            [e useResource:resource usage:(MTLResourceUsage)u[1] stages:(MTLRenderStages)u[2]];
+            break;
+        }
+#endif
+#endif
         case RS_DRAW: [e drawPrimitives:(MTLPrimitiveType)u[0] vertexStart:(NSUInteger)u[1] vertexCount:(NSUInteger)u[2]]; break;
         case RS_INSTANCED: [e drawPrimitives:(MTLPrimitiveType)u[0] vertexStart:(NSUInteger)u[1] vertexCount:(NSUInteger)u[2] instanceCount:(NSUInteger)u[3] baseInstance:(NSUInteger)u[4]]; break;
+#if defined(GAME_TOMODACHI)
+#if DM_NVN_M3
+        case RS_INDEXED: m3_draw_indexed(e, (MTLPrimitiveType)u[0], (NSUInteger)u[1], (MTLIndexType)u[2], u[3], (NSUInteger)u[4], (NSUInteger)u[5], (NSInteger)u[6], (NSUInteger)u[7]); break;
+#else
+        case RS_INDEXED: [e drawIndexedPrimitives:(MTLPrimitiveType)u[0] indexCount:(NSUInteger)u[1] indexType:(MTLIndexType)u[2] indexBuffer:u[3] indexBufferLength:(NSUInteger)u[4] instanceCount:(NSUInteger)u[5] baseVertex:(NSInteger)u[6] baseInstance:(NSUInteger)u[7]]; break;
+#endif
+#else
 #if defined(GAME_W3)
         case RS_INDEXED: [e drawIndexedPrimitives:(MTLPrimitiveType)u[0] indexCount:(NSUInteger)u[1] indexType:(MTLIndexType)u[2] indexBuffer:u[3] indexBufferLength:(NSUInteger)u[4] instanceCount:(NSUInteger)u[5] baseVertex:(NSInteger)u[6] baseInstance:(NSUInteger)u[7]]; break;
         case RS_INDIRECT: [e drawPrimitives:(MTLPrimitiveType)u[0] indirectBuffer:u[1]]; break;
@@ -210,6 +287,7 @@ static void rs_apply(id<MTL4RenderCommandEncoder> *enc, id<MTL4ArgumentTable> *v
         case RS_BARRIER: [e barrierAfterEncoderStages:MTLStageVertex beforeEncoderStages:MTLStageVertex | MTLStageFragment visibilityOptions:MTL4VisibilityOptionDevice]; break;
 #endif
 #endif
+#endif
         case RS_STORE:
             if (u[0] == 1) [e setDepthStoreAction:(MTLStoreAction)u[1]];
             else if (u[0] == 2) [e setStencilStoreAction:(MTLStoreAction)u[1]];
@@ -220,6 +298,9 @@ static void rs_apply(id<MTL4RenderCommandEncoder> *enc, id<MTL4ArgumentTable> *v
 }
 static void *rs_worker(void *unused) {
     (void)unused;
+#if defined(GAME_TOMODACHI)
+    pthread_setname_np("TOTK encode stage");
+#else
 #if defined(GAME_W3)
     pthread_setname_np("TOTK encode stage");
 #else
@@ -227,6 +308,7 @@ static void *rs_worker(void *unused) {
     pthread_setname_np("the earlier port encode stage");
 #else
     pthread_setname_np("TOTK encode stage");
+#endif
 #endif
 #endif
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
@@ -283,9 +365,28 @@ static void rs_sync(void) {
     uint64_t t0 = rs_now(), produced = g_rs_fifo.produced;
     while (atomic_load_explicit(&g_rs_fifo.consumed, memory_order_acquire) != produced) {
         __builtin_arm_wfe();
+#if defined(GAME_TOMODACHI)
+#if DM_NVN_M3
+        uint64_t waited = rs_now() - t0;
+        if (waited > 2000000000ull) {
+            /* 调试器 / 系统暂停会把整进程停住，恢复后 A 看到的墙钟间隔会 >2 s；那不是编码线程卡死，不能直接 abort。
+               A debugger or system pause stops the whole process; on resume A sees a >2 s wall-clock gap. That is not
+               a stuck encode thread, so do not abort immediately: log once and keep waiting for a real 30 s stall. */
+            static int said;
+            if (!said++) MLOG("【红】render stream：编码线程 2 s 没排空（调试器 / 系统暂停后会出现），继续等；真卡死 30 s 才中止");
+            if (waited > 30000000000ull) MDIE("render stream: the encode stage did not drain in 30 s");
+        }
+#else
         if ((rs_now() - t0) > 2000000000ull) MDIE("render stream: the encode stage did not drain in 2 s");
+#endif
+#else
+        if ((rs_now() - t0) > 2000000000ull) MDIE("render stream: the encode stage did not drain in 2 s");
+#endif
     }
     uint64_t dt = rs_now() - t0; g_rs_syncs++; g_rs_sync_ns += dt; if (dt > g_rs_sync_max_ns) g_rs_sync_max_ns = dt;
+#if defined(GAME_TOMODACHI)
+    if (totk_tl_on()) totk_tl(TL_RS_JOIN, dt, g_rs_syncs);
+#else
 #if defined(GAME_W3)
     if (totk_tl_on()) totk_tl(TL_RS_JOIN, dt, g_rs_syncs);
 #else
@@ -295,12 +396,16 @@ static void rs_sync(void) {
     if (totk_tl_on()) totk_tl(TL_RS_JOIN, dt, g_rs_syncs);
 #endif
 #endif
+#endif
 }
 /* Whether the next render pass is encoded by B. Diagnostics that encode on the command buffer themselves, the TBDR
    rewrites and MetalFX stay on the replay thread. */
 static int rs_stream_pass(void) {
     if (!rs_enabled() || pt_active() || tbdr_on() || enc_label_on() || mfx_enabled()) return 0;
     if (!g_rs_configured) {
+#if defined(GAME_TOMODACHI)
+        const char *negative = getenv("TOTK_PROBE_NEGATIVE");
+#else
 #if defined(GAME_W3)
         const char *negative = getenv("TOTK_PROBE_NEGATIVE");
 #else
@@ -308,6 +413,7 @@ static int rs_stream_pass(void) {
         const char *negative = getenv("PSV_PROBE_NEGATIVE");
 #else
         const char *negative = getenv("TOTK_PROBE_NEGATIVE");
+#endif
 #endif
 #endif
         g_rs_probe_negative = negative && atoi(negative) == 17;
@@ -320,6 +426,9 @@ static int rs_stream_pass(void) {
         pthread_t thread; pthread_attr_t attr; pthread_attr_init(&attr); pthread_attr_setstacksize(&attr, 1 << 20);
         if (pthread_create(&thread, &attr, rs_worker, NULL)) MDIE("render stream worker creation failed");
         pthread_detach(thread); g_rs_created = 1;
+#if defined(GAME_TOMODACHI)
+        MLOG("[nvn] 编码线程：渲染通道的 Metal 编码在独立线程上（TOTK_RENDER_STREAM=1；flag render_stream 0 关）");
+#else
 #if defined(GAME_W3)
         MLOG("[nvn] 编码线程：渲染通道的 Metal 编码在独立线程上（TOTK_RENDER_STREAM=1；flag render_stream 0 关）");
 #else
@@ -327,6 +436,7 @@ static int rs_stream_pass(void) {
         MLOG("[nvn] 编码线程：渲染通道的 Metal 编码在独立线程上（PSV_RENDER_STREAM=1；flag render_stream 0 关）");
 #else
         MLOG("[nvn] 编码线程：渲染通道的 Metal 编码在独立线程上（TOTK_RENDER_STREAM=1；flag render_stream 0 关）");
+#endif
 #endif
 #endif
     }

@@ -1,3 +1,7 @@
+#if defined(GAME_TOMODACHI)
+/* Adapted from MacNativeGames PR #547 (MIT), upstream commit
+ * 09aa6254c5b0d26df30cab0d400e65f856e03e77. */
+#endif
 /* Pixel regressions for the production argument cache, included beside the
  * argument-epoch probe. Serial replacement and snapshot retirement change the
  * referenced resource without changing the program or uniform binding.

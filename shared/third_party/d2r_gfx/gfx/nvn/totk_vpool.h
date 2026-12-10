@@ -20,6 +20,8 @@ _Static_assert(sizeof(totk_mapping_request) == 0x28, "NVNmappingRequest stride")
 int totk_vpool_init(pool_t *pool);
 // Called by MemoryPoolFinalize. Returns 1 when it released the pool's host storage.
 int totk_vpool_fini(pool_t *pool);
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
@@ -33,10 +35,13 @@ void totk_vpool_note_taken(const pool_t *pool);
 #endif
 #endif
 #endif
+#endif
 // All requests are validated before any mapping changes; returns 0 and leaves mappings intact on failure.
 int totk_vpool_map(pool_t *virtual_pool, int count, const totk_mapping_request *requests);
 // TOTK diagnostics: CPU address of the physical backing of a virtual-pool range (1 = mapped, *cpu set).
 int totk_vpool_backing(uintptr_t va, uint64_t len, uintptr_t *cpu);
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER)
+#else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
@@ -50,6 +55,7 @@ int totk_vpool_aliases_used(void);
 // address-only tracking stays exact (2026-12-05: the global answer above turned descriptor demand proofs, mesh batches
 // and raw writes off for every buffer once Ocarina of Time's one virtual mapping succeeded).
 int totk_vpool_range_aliased(uint64_t addr, uint64_t len);
+#endif
 #endif
 #endif
 #endif

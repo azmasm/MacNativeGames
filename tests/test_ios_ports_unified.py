@@ -612,11 +612,13 @@ class PhoneFrontAnswersTheMacsDisplayCalls(unittest.TestCase):
         # Mario Kart 8 Deluxe crashed at boot on the iPhone in nn::vi::SetLayerScalingMode: its Mac front end answers it,
         # the shared phone front end did not (2026-11-22). Every vi entry of a port's Mac frontend.m is in the phone's.
         import re
-        phone = (ROOT / 'shared/runtime/frontend_ios.m').read_text()
+        phone = None
         for game in ('acnh', 'odyssey', 'mk8dx', 'pla', 'aocx'):
             mac = ROOT / 'games' / game / 'runtime/frontend.m'
             if not mac.is_file(): continue
-            for name in sorted(set(re.findall(r'"(_ZN2nn2vi\w+)"', mac.read_text()))):
+            phone = game_text(mac.parent / 'frontend_ios.m') if (mac.parent / 'frontend_ios.m').is_file() else \
+                game_text(ROOT / 'shared/runtime/frontend_ios.m')   # the phone front end as this game builds it
+            for name in sorted(set(re.findall(r'"(_ZN2nn2vi\w+)"', game_text(mac)))):
                 with self.subTest(game=game, name=name):
                     self.assertIn(name, phone)
 

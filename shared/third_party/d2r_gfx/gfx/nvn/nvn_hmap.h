@@ -21,6 +21,8 @@ static inline uint64_t nvn_hm_hash(const void *k, uint32_t len) {
 static inline void nvn_hm_init(nvn_hmap *m, uint32_t klen) { memset(m, 0, sizeof *m); m->klen = klen; }
 static inline void *nvn_hm_get(const nvn_hmap *m, const void *k) {
     if (!m->n) return NULL;
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+#else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
@@ -35,6 +37,7 @@ static inline void *nvn_hm_get(const nvn_hmap *m, const void *k) {
             if (ki == kk) return m->vals[i];
         }
     }
+#endif
 #endif
 #endif
 #endif

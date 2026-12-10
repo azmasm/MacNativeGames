@@ -2,17 +2,23 @@
    Client-side SDK code (PlayReport encoding, keyboard presets, diag logging) runs unchanged; only the
    calls that would talk to system services are taken here. */
 #include "runtime.h"
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 #include "game_version.h"
 #endif
+#endif
 #include <pthread.h>
 #include <stdio.h>
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
 #else
 #if defined(GAME_ACNH)
 #include <stdlib.h>
+#endif
 #endif
 #endif
 #endif
@@ -26,6 +32,8 @@ static uint32_t messages[32]; static unsigned head, tail;
 static uint64_t start_ns;
 __attribute__((constructor)) static void started(void) { start_ns = runtime_now_ns(); }
 
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
 /* nn::oe::GetNotificationMessageEvent (Super Smash Bros. Ultimate 13.0.2): a thread of the game (main+0x3754540) waits on it
@@ -59,8 +67,12 @@ static void *get_notification_event(void) {
 
 #endif
 #endif
+#endif
 void runtime_oe_push_message(uint32_t message) {
     pthread_mutex_lock(&lock);
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+    if (tail - head < 32) { messages[tail++ % 32] = message; pthread_cond_broadcast(&message_cv); }
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
     if (tail - head < 32) { messages[tail++ % 32] = message; pthread_cond_broadcast(&message_cv); }
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
@@ -79,7 +91,10 @@ void runtime_oe_push_message(uint32_t message) {
     if (tail - head < 32) { messages[tail++ % 32] = message; pthread_cond_broadcast(&message_cv); }
 #endif
 #endif
+#endif
     pthread_mutex_unlock(&lock);
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
     if (signal) hle_signal_system_event(message_event);
@@ -98,6 +113,7 @@ static void *notification_event(void) {
     if (bound) hle_signal_system_event(notification_event);
 #endif
 #endif
+#endif
 }
 static void get_balance(float *l, float *r) { pthread_mutex_lock(&lock); if (l) *l = balance[0]; if (r) *r = balance[1]; pthread_mutex_unlock(&lock); }
 static void set_balance(float l, float r) {
@@ -105,6 +121,10 @@ static void set_balance(float l, float r) {
     pthread_mutex_lock(&lock); balance[0] = l; balance[1] = r; pthread_mutex_unlock(&lock);
 }
 static int64_t total_active_time(void) { return (int64_t)(runtime_now_ns() - start_ns); }   /* TimeSpan in ns */
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+/* The host never sleeps the console; the extended inactivity window has no further effect. */
+static void inactivity_extended(unsigned char on) { (void)on; }
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
 /* The host never sleeps the console; the extended inactivity window has no further effect. */
 static _Atomic unsigned char inactivity_on;
@@ -150,7 +170,11 @@ static void inactivity_extended(unsigned char on) { (void)on; }
 #endif
 #endif
 #endif
+#endif
 /* No system startup logo is drawn on the host, so there is nothing to dismiss. */
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+static void finish_startup_logo(void) { fprintf(stderr, "[totk] game finished startup logo\n"); }
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 static void finish_startup_logo(void) { fprintf(stderr, "[totk] game finished startup logo\n"); }
 #elif defined(GAME_PSV)
@@ -163,16 +187,24 @@ static void finish_startup_logo(void) { fprintf(stderr, "[totk] game finished st
 static void exit_request_section(void) {}
 #endif
 #endif
+#endif
 /* The single native executable was launched directly; it has no predecessor
  * in an applet ExecuteProgram chain. -1 keeps the game's normal user-open path. */
 static int previous_program_index(void) { return -1; }
 /* A stable, nonzero resource id for this process's one application. Host input
  * and audio share that application; there is no separate system applet client. */
 static uint64_t applet_resource_user_id(void) { return 1; }
+#if defined(GAME_ORI)
+/* Ori and the Blind Forest: a per-console, per-publisher id (Ryujinx answers it with a stub). One fixed id for this host. */
+static void pseudo_device_id(uint8_t *uuid) { static const uint8_t id[16] = {0x4d,0x4e,0x47,0x2d,0x68,0x6f,0x73,0x74,0x2d,0x64,0x65,0x76,0x69,0x63,0x65,0x01}; if (uuid) memcpy(uuid, id, 16); }
+#endif
 static unsigned char try_pop_launch_parameter(uint64_t *size,void *buffer,uint64_t capacity) {
     (void)buffer;(void)capacity;if(size)*size=0;return 0;
 }
 static unsigned char try_pop(uint32_t *out) {
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+    pthread_mutex_lock(&lock); int ok = head != tail; if (ok && out) *out = messages[head++ % 32]; pthread_mutex_unlock(&lock); return (unsigned char)ok;
+#else
 #if defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
     pthread_mutex_lock(&lock); int ok = head != tail; if (ok && out) *out = messages[head++ % 32]; pthread_mutex_unlock(&lock); return (unsigned char)ok;
 #else
@@ -185,11 +217,15 @@ static unsigned char try_pop(uint32_t *out) {
     pthread_mutex_lock(&lock); int ok = head != tail; if (ok && out) *out = messages[head++ % 32]; pthread_mutex_unlock(&lock); return (unsigned char)ok;
 #endif
 #endif
+#endif
 }
 int runtime_core_away(void); void runtime_core_back(int *away);
 static uint32_t pop(void) {
     __attribute__((cleanup(runtime_core_back))) int away = runtime_core_away();   /* blocks like a Horizon wait */
     pthread_mutex_lock(&lock); while (head == tail) pthread_cond_wait(&message_cv, &lock);
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+    uint32_t m = messages[head++ % 32]; pthread_mutex_unlock(&lock); return m;
+#else
 #if defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
     uint32_t m = messages[head++ % 32]; pthread_mutex_unlock(&lock); return m;
 #else
@@ -202,21 +238,29 @@ static uint32_t pop(void) {
     uint32_t m = messages[head++ % 32]; pthread_mutex_unlock(&lock); return m;
 #endif
 #endif
+#endif
 }
 
 /* ---------- nn::prepo: play reports are not transmitted (no Nintendo servers) ---------- */
 static uint64_t reports;
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[totk] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
+#else
 #if defined(GAME_PSV)
 static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[psv] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
 #else
 static unsigned report_save(const void *report) { (void)report; if (!(reports++ % 100)) fprintf(stderr, "[totk] play report kept local (not transmitted), count %llu\n", (unsigned long long)reports); return 0; }
 #endif
+#endif
 static unsigned report_save_uid(const void *report, const void *uid) { (void)uid; return report_save(report); }
 static unsigned immediate_transmission(void) { return 0; }
 static unsigned connection_status(void *report, const char *a, const char *b, const char *c) { (void)report; (void)a; (void)b; (void)c; return 0; }
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
 /* AddSessionId (Xenoblade Chronicles 3): the play-report session id, which only matters to a report that is sent; none is. */
 static unsigned add_session_id(void *report, const char *key) { (void)report; (void)key; return 0; }
+#endif
 #endif
 
 /* ---------- nn::nfp: the host has no NFC reader ---------- */
@@ -232,13 +276,28 @@ static int nfp_device_state(const void *h) { (void)h; return 0; }
 
 /* ---------- nn::err (nn::swkbd is in runtime/swkbd_host.c) ---------- */
 static void show_error(uint32_t result) {
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+    fprintf(stderr, "[totk] game error dialog: %04u-%04u (result %#x)\n", 2000 + (result & 0x1ff), (result >> 9) & 0x1fff, result);
+#else
 #if defined(GAME_PSV)
     fprintf(stderr, "[psv] game error dialog: %04u-%04u (result %#x)\n", 2000 + (result & 0x1ff), (result >> 9) & 0x1fff, result);
 #else
     fprintf(stderr, "[totk] game error dialog: %04u-%04u (result %#x)\n", 2000 + (result & 0x1ff), (result >> 9) & 0x1fff, result);
 #endif
+#endif
 }
 
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+#ifdef GAME_BOTW
+/* SDK 7 (Breath of the Wild 1.6.0, botw.md). Exit requests are handled by the window (the section brackets change nothing);
+   video recording has no Mac counterpart; the DLC shop and the DLC-version error screen are console applets. */
+static void exit_section(void) {}
+static void enable_recording(void) {}
+static void unacceptable_aoc_version(void) { fprintf(stderr, "[botw] the game reported a DLC version it cannot use\n"); }
+static uint32_t show_aoc_shop(uint64_t application, const void *user) { (void)application; (void)user; fprintf(stderr, "[botw] eShop DLC page: not available\n"); return 0; }
+#endif
+#elif defined(GAME_ORI)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md). Exit requests are handled by the window (the section brackets change nothing);
@@ -450,8 +509,11 @@ static void restart_program(const void *argument, uint64_t size) { (void)argumen
 #endif
 #endif
 #endif
+#endif
 void *runtime_applet_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
         {"_ZN2nn2oe28RequestToRelaunchApplicationEv", relaunch_application},
@@ -462,6 +524,7 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", runtime_exit_section_leave},
 #endif
 #endif
+#endif
         {"_ZN2nn6applet23GetPreviousProgramIndexEv", previous_program_index},
         {"_ZN2nn6applet23GetAppletResourceUserIdEv", applet_resource_user_id},
         {"_ZN2nn2am23GetAppletResourceUserIdEv", applet_resource_user_id},
@@ -469,6 +532,8 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_", get_balance}, {"_ZN2nn2oe24SetExpectedVolumeBalanceEff", set_balance},
         {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", total_active_time}, {"_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", inactivity_extended},
         {"_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", inactivity_extended},
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
         {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", inactivity_is_extended},
         {"_ZN2nn2oe43GetUserInactivityDetectionTimeExtensionModeEv", inactivity_extension_mode},
@@ -483,7 +548,14 @@ void *runtime_applet_override(const char *name) {
 #endif
 #endif
 #endif
+#endif
         {"_ZN2nn2oe17FinishStartupLogoEv", finish_startup_logo}, {"_ZN2nn2oe25TryPopNotificationMessageEPj", try_pop},
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+        {"_ZN2nn2oe22PopNotificationMessageEv", pop},
+#elif defined(GAME_ORI)
+        {"_ZN2nn2oe22PopNotificationMessageEv", pop},
+        {"_ZN2nn2oe17GetPseudoDeviceIdEPNS_4util4UuidE", pseudo_device_id},
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
         {"_ZN2nn2oe22PopNotificationMessageEv", pop},
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
@@ -525,10 +597,14 @@ void *runtime_applet_override(const char *name) {
 #endif
 #endif
 #endif
+#endif
         {"_ZN2nn5prepo10PlayReport4SaveEv", report_save}, {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", report_save_uid},
         {"_ZN2nn5prepo28RequestImmediateTransmissionEv", immediate_transmission},
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
         {"_ZN2nn5prepo12AddSessionIdEPNS0_10PlayReportEPKc", add_session_id},
+#endif
 #endif
         {"_ZN2nn5prepo27AddInternetConnectionStatusEPNS0_10PlayReportEPKcS4_S4_", connection_status},
         {"_ZN2nn3nfp10InitializeEv", nfp_initialize}, {"_ZN2nn3nfp8FinalizeEv", nfp_finalize}, {"_ZN2nn3nfp8GetStateEv", nfp_get_state},
@@ -536,8 +612,11 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn3nfp29AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", nfp_attach_availability},
         {"_ZN2nn3nfp14GetDeviceStateERKNS0_12DeviceHandleE", nfp_device_state},
         {"_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeENS0_11MountTargetE", nfp_no_device},
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
         {"_ZN2nn3nfp7UnmountERKNS0_12DeviceHandleE", nfp_no_device},   // Super Mario Odyssey imports it (main+0x6cfa84); no device ever mounts
+#endif
 #endif
         {"_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp19AttachActivateEventEPNS_2os15SystemEventTypeERKNS0_12DeviceHandleE", nfp_no_device},
@@ -545,6 +624,8 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", nfp_no_device}, {"_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", nfp_no_device},
+#if defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_DREAD)
@@ -563,7 +644,17 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn3nfp7UnmountERKNS0_12DeviceHandleE", nfp_no_device},
 #endif
 #endif
+#endif
         {"_ZN2nn3err9ShowErrorENS_6ResultE", show_error},
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+#ifdef GAME_BOTW
+        {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", exit_section}, {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", exit_section},
+        {"_ZN2nn2oe15EnableRecordingEv", enable_recording},
+        {"_ZN2nn3err40ShowUnacceptableAddOnContentVersionErrorEv", unacceptable_aoc_version},
+        {"_ZN2nn2ec24ShowShopAddOnContentListENS_13ApplicationIdERKNS_7account10UserHandleE", show_aoc_shop},
+#endif
+#elif defined(GAME_ORI)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
         {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", exit_section}, {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", exit_section},
@@ -601,6 +692,7 @@ void *runtime_applet_override(const char *name) {
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
         {"_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", show_offline_html_page},
+#endif
 #endif
 #endif
 #endif

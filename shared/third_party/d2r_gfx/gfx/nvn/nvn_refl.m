@@ -4,6 +4,8 @@
 #import <Metal/Metal.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_EOW)
@@ -24,6 +26,7 @@
 #endif
 #endif
 #endif
+#endif
 
 // 哑贴图类型：与原 dummy_tex 同一套前缀判定（未绑贴图槽按 D3D 语义读出 0）
 // Dummy texture type: same prefix rules as the original dummy_tex (an unbound texture slot reads 0 per D3D semantics)
@@ -39,6 +42,13 @@ static void dummy_kind(NSString *t, uint8_t *tt, uint8_t *pf) {
     *pf = [t hasPrefix:@"depth"] ? NVN_DPF_DEPTH : [t containsString:@"<uint"] ? NVN_DPF_UINT : [t containsString:@"<int"] ? NVN_DPF_SINT : NVN_DPF_FLOAT;
 }
 
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+/* TOTK 2026-10-16: the json's rw came from the translator's BufferUsageFlags tested with the wrong bit (& 2; Write is
+   1 << 0), so every cached reflection says read-only -- while the deferred-lighting quads (dbe0acd9 ...) store per-tile
+   feedback into the stats buffer. The loader (nvn_mtl.m refl_mark_stores) sets rw from the MSL's actual stores / atomics;
+   here only the json flag and a write-access image type count. (A non-const `device` pointer is not enough: spirv-cross
+   emits it for 1,140 fragment variants that never store, and treating them as writers disables argument-block reuse.) */
+#else
 #if defined(GAME_PSV)
 /* (2026-10-16): the json's rw came from the translator's BufferUsageFlags tested with the wrong bit (& 2; Write is
    1 << 0), so every cached reflection says read-only -- while the deferred-lighting quads (dbe0acd9 ...) store per-tile
@@ -52,11 +62,14 @@ static void dummy_kind(NSString *t, uint8_t *tt, uint8_t *pf) {
    here only the json flag and a write-access image type count. (A non-const `device` pointer is not enough: spirv-cross
    emits it for 1,140 fragment variants that never store, and treating them as writers disables argument-block reuse.) */
 #endif
+#endif
 static int refl_rw(NSDictionary *b) {
     if ([b[@"rw"] isKindOfClass:[NSNumber class]] && [b[@"rw"] boolValue]) return 1;
     NSString *t = b[@"msl_type"]; if (![t isKindOfClass:[NSString class]]) return 0;
     return [t containsString:@"access::write"] || [t containsString:@"access::read_write"];
 }
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 
 /* Super Mario Odyssey: a texture whose combined handle (texture id | sampler id << 20) the shader loads from a user uniform
@@ -80,8 +93,12 @@ static int utex_slot(nvn_refl *o, NSString *name, char *err, int errlen) {
     return NVN_UTEX_SLOT0 + o->nutex++;
 }
 #endif
+#endif
 int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
     memset(o, 0, sizeof *o);
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+    #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
+#else
 #if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
     #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
 #else
@@ -103,6 +120,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
 #endif
 #endif
 #endif
+#endif
     if (![j[@"route"] isEqual:@"B"]) FAIL("不是 B 反射（route ≠ B；A 路线 / PC 链反射已退役）");
     {   // Switch 原版翻译：种类与 NVN 槽号已由 dmsh_build.py 从 MSL 成员名解出 | Translated original Switch shaders: kind and NVN slot number are already parsed from the MSL member names by dmsh_build.py
         NSArray *bs = j[@"bindings"];
@@ -112,7 +130,28 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         for (NSDictionary *b in bs) {
             NSString *k = b[@"kind"]; nvn_rbind *r = &o->b[o->nb];
             id rg = b[@"reg"]; int reg = [rg isKindOfClass:[NSNumber class]] ? [rg intValue] : -1, aid = [b[@"arg_id"] intValue];
+#if defined(GAME_LM3) || defined(GAME_ORI)
+            /* An indexed texture array (Luigi's Mansion 3's shadow cascades): Ryujinx's BindlessToArray turns a handle loaded
+               from c[2] at a dynamic offset into array element offset / 8 (fp_t..._cb2_0, base 0). Element e is the combined
+               handle at byte 8e, i.e. NVN texture slot e - 4 (combined handles start at c[2] + 0x20); elements 0..3 are driver
+               data and stay unbound (reg >= 128 binds the dummy). Each element is its own argument id, as Metal lays out arrays. */
+            NSString *mt = b[@"msl_type"], *mn = b[@"msl_name"];
+            if (reg < 0 && [mt isKindOfClass:[NSString class]] && [mt hasPrefix:@"array<"] && ([k isEqualToString:@"tex"] || [k isEqualToString:@"samp_tex"])) {
+                NSRange comma = [mt rangeOfString:@"," options:NSBackwardsSearch]; int count = comma.location == NSNotFound ? 0 : [[mt substringFromIndex:comma.location + 1] intValue];
+                if (![mn containsString:@"_cb2_0"] || count < 1) FAIL("B 绑定 %s：贴图数组 %s 不是 c[2] 基址 0 的索引数组", mn.UTF8String, mt.UTF8String);
+                if (o->nb + count > NVN_REFL_MAXB) FAIL("贴图数组 %s 展开后绑定超上限 %d", mn.UTF8String, NVN_REFL_MAXB);
+                for (int e = 0; e < count; e++) {
+                    r = &o->b[o->nb++]; r->aid = (uint16_t)(aid + e); r->reg = e >= 4 ? (uint16_t)(e - 4) : 0xffff;
+                    if ([k isEqualToString:@"tex"]) { r->kind = NVN_RB_TEX; dummy_kind([mt substringFromIndex:6], &r->dtt, &r->dpf); } else r->kind = NVN_RB_SAMPT;
+                }
+                continue;
+            }
+#elif defined(GAME_TOMODACHI)
+            r->count = 1;
+#endif
             r->aid = (uint16_t)aid; r->reg = reg < 0 ? 0 : (uint16_t)reg;
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_EOW)
@@ -134,10 +173,14 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             }
 #endif
 #endif
+#endif
             if ([k isEqualToString:@"cbuf"]) r->kind = NVN_RB_CBUF;
             else if ([k isEqualToString:@"samp"]) r->kind = NVN_RB_SAMP;
             else if ([k isEqualToString:@"samp_tex"]) r->kind = NVN_RB_SAMPT;
             else if ([k isEqualToString:@"tex"]) { r->kind = NVN_RB_TEX; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); }
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+            else if ([k isEqualToString:@"img"]) { r->kind = NVN_RB_IMG; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); r->rw = refl_rw(b); }
+#else
 #if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_XC3)
             else if ([k isEqualToString:@"img"]) {
                 r->kind = NVN_RB_IMG; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); r->rw = refl_rw(b);
@@ -147,11 +190,14 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
 #else
             else if ([k isEqualToString:@"img"]) { r->kind = NVN_RB_IMG; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); r->rw = refl_rw(b); }
 #endif
+#endif
             else if ([k isEqualToString:@"tbuf"]) { r->kind = NVN_RB_TBUF; uint8_t tt; dummy_kind(b[@"msl_type"], &tt, &r->dpf); }
             else if ([k isEqualToString:@"sbuf"]) { r->kind = NVN_RB_SBUFP; r->rw = refl_rw(b); }
             else if ([k isEqualToString:@"ubo_ptr"]) r->kind = NVN_RB_UBOP;
             else if ([k isEqualToString:@"sbuf_ubo"]) { r->kind = NVN_RB_SBUFU; r->rw = refl_rw(b); r->off = (uint16_t)[b[@"off"] intValue]; }
             else if ([k isEqualToString:@"support"]) r->kind = NVN_RB_SUPPORT;
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_XC3)
             else if ([k isEqualToString:@"tfe"]) { r->kind = NVN_RB_TFE; r->rw = 1; }
             else if ([k isEqualToString:@"vb_info"]) { r->kind = NVN_RB_VBINFO; r->rw = 1; }   /* rw: per-draw resources, never an argument-buffer reuse */
@@ -162,9 +208,56 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             else if ([k isEqualToString:@"trb_tex"]) { r->kind = NVN_RB_TRBTEX; r->rw = 1; }
             else if ([k isEqualToString:@"vb_tex"]) { r->kind = NVN_RB_VBTEX; r->rw = 1; }
 #endif
+#endif
             else if ([k isEqualToString:@"c1"]) r->kind = NVN_RB_C1;
             else if ([k isEqualToString:@"drvcb"]) r->kind = [b[@"bank"] intValue] == 2 ? NVN_RB_DRV2 : NVN_RB_DRV0;
             else FAIL("B 绑定种类 %s 未实现（%s）", k.UTF8String, [b[@"msl_name"] UTF8String]);
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+            /* Bindless (the translator names it <stage>_t_cb<slot>_<word>): the combined handle is read from a user uniform
+               block, not from the texture bind table, so the translator leaves reg empty; decode slot and offset here. */
+            if ((r->kind == NVN_RB_TEX || r->kind == NVN_RB_SAMPT) && reg < 0) {
+                NSString *n = b[@"msl_name"]; NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^[a-z]+_t\\w*?_cb(\\d+)_([0-9A-F]+)(Smplr)?$" options:0 error:nil];
+                NSTextCheckingResult *m = [n isKindOfClass:[NSString class]] ? [re firstMatchInString:n options:0 range:NSMakeRange(0, n.length)] : nil;
+                if (m) {
+                    unsigned long slot = strtoul([[n substringWithRange:[m rangeAtIndex:1]] UTF8String], NULL, 10), h = strtoul([[n substringWithRange:[m rangeAtIndex:2]] UTF8String], NULL, 16);
+                    if (h >> 28) FAIL("B 绑定 %s：分开的贴图 / 采样器句柄未实现", n.UTF8String);   // separate texture and sampler handles
+                    if ((slot & 0xffff) >= 16 || (slot >> 16) || (h & 0x3fff) * 4 + 4 > 0xffff) FAIL("B 绑定 %s：uniform 槽或偏移越界", n.UTF8String);
+                    reg = (int)(slot & 0xffff); r->reg = (uint16_t)reg; r->off = (uint16_t)((h & 0x3fff) * 4);
+                    r->kind = r->kind == NVN_RB_TEX ? NVN_RB_TEXU : NVN_RB_SAMPU;
+                }
+            }
+            if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU || r->kind == NVN_RB_TEXU || r->kind == NVN_RB_SAMPU) && reg < 0)
+#elif defined(GAME_LM3) || defined(GAME_ORI)
+            if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU) && reg < 0)
+#elif defined(GAME_TOMODACHI)
+            NSString *type = b[@"msl_type"];
+            if ([type hasPrefix:@"array<"]) {
+                NSRange comma = [type rangeOfString:@"," options:NSBackwardsSearch];
+                if (comma.location == NSNotFound || ![type hasSuffix:@">"]) FAIL("Malformed resource array");
+                NSString *length = [type substringWithRange:NSMakeRange(comma.location+1, type.length-comma.location-2)];
+                NSScanner *scanner = [NSScanner scannerWithString:length]; int count;
+                if (![scanner scanInt:&count] || !scanner.isAtEnd || count < 1 || count > NVN_REFL_MAXS) FAIL("Invalid resource array length");
+                r->count = (uint16_t)count;
+                type = [type substringWithRange:NSMakeRange(6, comma.location-6)];
+                dummy_kind(type, &r->dtt, &r->dpf);
+            }
+            if (aid < 0 || aid >= NVN_REFL_MAXS || r->count > NVN_REFL_MAXS-aid) FAIL("Argument resource range exceeds capacity");
+            for (int previous=0; previous<o->nb; previous++) {
+                const nvn_rbind *q=&o->b[previous];
+                if (aid < q->aid+q->count && q->aid < aid+r->count) FAIL("Overlapping argument resources");
+            }
+            if (reg < 0 && (r->kind == NVN_RB_TEX || r->kind == NVN_RB_SAMPT)) {
+                const char *name = [b[@"msl_name"] UTF8String];
+                const char *cb = name ? strstr(name, "_cb") : NULL;
+                unsigned bank, word; int consumed=0;
+                if (!cb || sscanf(cb,"_cb%u_%x%n",&bank,&word,&consumed)!=2 ||
+                    (cb[consumed] && strcmp(cb+consumed,"Smplr")) || bank<3 || bank>18 || word>16383)
+                    FAIL("Unsupported uniform texture name: %s", name ? name : "?");
+                r->kind = r->kind == NVN_RB_TEX ? NVN_RB_TEXU : NVN_RB_SAMPU;
+                r->reg = (uint16_t)(bank-3); r->off = (uint16_t)(word*4);
+            } else if (r->count != 1) FAIL("Unsupported resource array source");
+            if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU) && reg < 0)
+#else
 #if defined(GAME_OT0)
             { NSString *nm = b[@"msl_name"]; if ([nm isKindOfClass:[NSString class]] && [nm containsString:@"_cb0_"] && [nm containsString:@"["]) r->arr = 1; }
             if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU) && reg < 0)
@@ -279,24 +372,34 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
 #endif
             if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU) && reg < 0)
 #endif
+#endif
                 FAIL("B 绑定 %s 没解出槽号", [b[@"msl_name"] UTF8String]);
             o->nb++;
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
 #else
 #if defined(GAME_EOW)
             next_binding:;
 #endif
 #endif
+#endif
         }
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_OT0)
         o->bindless_slots = [j[@"bindless_slots"] boolValue] ? 1 : 0;
 #elif defined(GAME_PSV) || defined(GAME_XC3)
         o->bindless_slots = [j[@"bindless_slots"] boolValue] ? 1 : 0;
         o->in_words = (uint16_t)[j[@"in_words"] intValue]; o->out_words = (uint16_t)[j[@"out_words"] intValue];
 #endif
+#endif
         NSDictionary *dr = j[@"drv_reads"];
         if ([dr isKindOfClass:[NSDictionary class]]) { o->drv_read[0] = dr[@"0"] != nil; o->drv_read[2] = dr[@"2"] != nil; }
         NSArray *uf = j[@"drv_unfillable"];
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+        if ([uf isKindOfClass:[NSArray class]] && uf.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
+#else
 #if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_XC3)
         if ([uf isKindOfClass:[NSArray class]] && uf.count) {
             for (id u in uf) if (![u isKindOfClass:[NSString class]] || [u containsString:@"dynamic"]) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
@@ -315,7 +418,11 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
 #endif
 #endif
 #endif
+#endif
         NSString *c1 = j[@"c1"];
+#if defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+        if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
+#else
 #if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
         if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
 #else
@@ -335,6 +442,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         if (c1.length && !(o->c1 = malloc(c1.length / 2))) FAIL("c1 的 %lu 字节分配失败", (unsigned long)c1.length / 2);
 #else
         if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
+#endif
 #endif
 #endif
 #endif

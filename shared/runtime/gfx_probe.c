@@ -1,3 +1,6 @@
+#if defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+/* Guard real TOTK-sized opaque objects through production NVN thunks. */
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 /* Guard real TOTK-sized opaque objects through production NVN thunks. */
 #else
@@ -5,6 +8,7 @@
 /* Guard real the earlier port-sized opaque objects through production NVN thunks. */
 #else
 /* Guard real TOTK-sized opaque objects through production NVN thunks. */
+#endif
 #endif
 #endif
 #include "runtime.h"
@@ -31,6 +35,9 @@ static void probe_texture_plan(void) {
  rf.b[7]=(nvn_rbind){.kind=NVN_RB_IMG,.reg=0};
  const uint16_t expected[]={127,9,159,127,128};
  unsigned count=nvn_texture_plan(&rf,output.slots);
+#if defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+ if(getenv("TOTK_PROBE_NEGATIVE") && atoi(getenv("TOTK_PROBE_NEGATIVE"))==12)output.slots[2]=31;
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
  if(getenv("TOTK_PROBE_NEGATIVE") && atoi(getenv("TOTK_PROBE_NEGATIVE"))==12)output.slots[2]=31;
 #else
@@ -38,6 +45,7 @@ static void probe_texture_plan(void) {
  if(getenv("PSV_PROBE_NEGATIVE") && atoi(getenv("PSV_PROBE_NEGATIVE"))==12)output.slots[2]=31;
 #else
  if(getenv("TOTK_PROBE_NEGATIVE") && atoi(getenv("TOTK_PROBE_NEGATIVE"))==12)output.slots[2]=31;
+#endif
 #endif
 #endif
  if(count!=5 || memcmp(output.slots,expected,sizeof expected))runtime_fail("texture plan ordered handles / image namespace");
@@ -102,12 +110,44 @@ static void probe_minimal_layout(void) {
  nvn_texlayout l;nvn_tex_layout(&d,&l);
  if(l.tileH!=3||l.size!=204800)runtime_fail("packaged layout must override minimal policy");
 }
+#if defined(GAME_UNICORN)
+void runtime_gpu_address_probe(void){
+ lookup=runtime_gfx_override("nvnBootstrapLoader");if(!lookup)runtime_fail("bootstrap override");
+ /* 复现圣兽之王：CPU 池只按 4 KiB 对齐，四个 32 MiB GPU 子分配必须恰好装满。 */
+ {
+  size_t size=128u<<20;void *allocation=NULL;
+  if(posix_memalign(&allocation,65536,size+65536))runtime_fail("GPU address probe allocation");
+  unsigned char *storage=(unsigned char *)allocation+4096;
+  NVNmemoryPoolBuilder pb={0};NVNmemoryPool pool;
+  CALL(nvnMemoryPoolBuilderSetDefaults,&pb);CALL(nvnMemoryPoolBuilderSetStorage,&pb,storage,size);
+  CALL(nvnMemoryPoolBuilderSetFlags,&pb,NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED|NVN_MEMORY_POOL_FLAGS_GPU_CACHED);
+  if(!CALL(nvnMemoryPoolInitialize,&pool,&pb))runtime_fail("GPU address probe pool");
+  uint64_t base=CALL(nvnMemoryPoolGetBufferAddress,&pool),cursor=base;
+  if(CALL(nvnMemoryPoolMap,&pool)!=storage)runtime_fail("GPU address changed CPU mapping");
+  for(unsigned i=0;i<4;i++){
+   cursor=(cursor+65535)&~65535ULL;
+   if(cursor+(32u<<20)>base+size)runtime_fail("GPU alignment wasted pool capacity");
+   NVNbufferBuilder bb={0};NVNbuffer buffer;CALL(nvnBufferBuilderSetDefaults,&bb);
+   CALL(nvnBufferBuilderSetStorage,&bb,&pool,cursor-base,32u<<20);
+   if(!CALL(nvnBufferInitialize,&buffer,&bb)||CALL(nvnBufferGetAddress,&buffer)!=cursor||CALL(nvnBufferMap,&buffer)!=storage+i*(32u<<20))runtime_fail("GPU suballocation CPU/GPU correspondence");
+   CALL(nvnBufferFinalize,&buffer);cursor+=32u<<20;
+  }
+  if(cursor!=base+size)runtime_fail("GPU address probe capacity");
+  CALL(nvnMemoryPoolFinalize,&pool);free(allocation);
+  fprintf(stderr,"GPU address probe: 4 KiB CPU storage, four aligned 32 MiB allocations, full capacity and CPU mapping pass\n");
+ }
+ printf("{\"status\":\"pass\",\"scope\":\"GPU address alignment and full pool capacity\"}\n");
+}
+#endif
 void runtime_gfx_probe(int negative){
  probe_texture_plan();
  lookup=runtime_gfx_override("nvnBootstrapLoader");if(!lookup)runtime_fail("bootstrap override");
  if(negative){((uint64_t(*)(const void *))fn("nvnCommandBufferDrawTexture"))(NULL);runtime_fail("unimplemented NVN returned");}
  struct{alignas(16) NVNtexture value;unsigned char guard[64];} texture;
  NVNtextureBuilder builder;memset(&builder,0,sizeof(builder));memset(&texture,0xa5,sizeof(texture));
+#if defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+ CALL(nvnTextureBuilderSetDefaults,&builder);CALL(nvnTextureBuilderSetSize2D,&builder,1920,1080);CALL(nvnTextureBuilderSetFormat,&builder,NVN_FORMAT_RGBA8);
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
  CALL(nvnTextureBuilderSetDefaults,&builder);CALL(nvnTextureBuilderSetSize2D,&builder,1920,1080);CALL(nvnTextureBuilderSetFormat,&builder,NVN_FORMAT_RGBA8);
 #else
@@ -125,11 +165,14 @@ void runtime_gfx_probe(int negative){
 #endif
 #endif
 #endif
+#endif
  if(CALL(nvnTextureBuilderGetStorageClass,&builder)!=1)runtime_fail("encoded texture storage class");
  if(!CALL(nvnTextureInitialize,&texture.value,&builder))runtime_fail("texture initialize");
  if(CALL(nvnTextureGetWidth,&texture.value)!=1920||CALL(nvnTextureGetHeight,&texture.value)!=1080||CALL(nvnTextureGetDepth,&texture.value)!=1)runtime_fail("texture dimensions");
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture wrote past 128-byte object");
  if(CALL(nvnTextureGetStorageClass,&texture.value)!=CALL(nvnTextureBuilderGetStorageClass,&builder))runtime_fail("texture storage class identity");
+#if defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 #else
 #if defined(GAME_PSV)
@@ -143,8 +186,13 @@ void runtime_gfx_probe(int negative){
 #endif
 #endif
 #endif
+#endif
  CALL(nvnTextureFinalize,&texture.value);
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture finalize overflow");
+#if defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+ int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);if(major!=55||minor<15)runtime_fail("TOTK NVN ABI target");
+ if(lookup("TOTK_not_an_nvn_entry"))runtime_fail("unknown NVN lookup should be null");
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
  /* Odyssey's ABI (hle_nvn.c g_devinfo, GAME_ODYSSEY): 53 / 311. The copied check expected TotK's 55 / 15, so the probe
     stopped here and none of the probes below ran. */
@@ -169,6 +217,7 @@ void runtime_gfx_probe(int negative){
  if(lookup("TOTK_not_an_nvn_entry"))runtime_fail("unknown NVN lookup should be null");
 #endif
 #endif
+#endif
  probe_linear_layout();
  probe_minimal_layout();
  extern void dm_nvn_probe_present_interval(void); dm_nvn_probe_present_interval();
@@ -178,5 +227,9 @@ void runtime_gfx_probe(int negative){
  extern void dm_nvn_probe_inline_bulk(void); dm_nvn_probe_inline_bulk();
  extern void dm_nvn_probe_deferred_binds(void); dm_nvn_probe_deferred_binds();
  extern void dm_nvn_probe_prediction(void); dm_nvn_probe_prediction();
+#if defined(GAME_TOMODACHI)
+ printf("{\"status\":\"pass\",\"texture_object_bytes\":%zu,\"guard_bytes\":64,\"command_lifetime\":\"shared command memory, independent control memory, finalized recorder, copied payloads, reclamation\",\"texture_copies\":\"freed after two windows in which no recording or replay refers to them\",\"recording_copies\":\"freed when their control memory is added again, reused for other data or unmapped\",\"command_inline_flags\":\"pass\",\"deferred_binds\":\"handles read at submit, direct and called\",\"minimal_layout_sdk_cases\":16,\"minimal_layout_adjacent_geometry_guard\":true,\"linear_render_target_pitch\":true,\"prediction_preserves_scissor\":true,\"prediction_leaves_conditional_counters_untouched\":true,\"scope\":\"NVN objects and CPU command recording; no drawing\"}\n",sizeof(NVNtexture));
+#else
  printf("{\"status\":\"pass\",\"texture_object_bytes\":%zu,\"guard_bytes\":64,\"command_lifetime\":\"shared command memory, independent control memory, finalized recorder, copied payloads, reclamation\",\"texture_copies\":\"freed after two windows in which no recording or replay refers to them\",\"recording_copies\":\"freed when their control memory is added again, reused for other data or unmapped\",\"command_inline_flags\":\"pass\",\"deferred_binds\":\"handles read at submit, direct and called\",\"minimal_layout_sdk_cases\":16,\"minimal_layout_adjacent_geometry_guard\":true,\"linear_render_target_pitch\":true,\"prediction_preserves_scissor\":true,\"prediction_leaves_conditional_counters_untouched\":true,\"prediction_skips_unresolved_programs\":true,\"prediction_preserves_binding_variants\":true,\"prediction_reclaims_only_completed_stale_slots\":true,\"prediction_skips_untranslated_stages\":true,\"prediction_no_depthless_guess_for_depth_export\":true,\"scope\":\"NVN objects and CPU command recording; no drawing\"}\n",sizeof(NVNtexture));
+#endif
 }

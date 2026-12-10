@@ -1,3 +1,25 @@
+#if defined(GAME_TOMODACHI)
+/* TOTK: cube-face-set pass groups ("cube merge", TOTK_CUBE_MERGE, default on; runtime `flag cube_merge 0|1`).
+   Included by nvn_mtl.m before draw_inner; the globals it needs (g_cg, g_cg_on, g_cg_force_layers, g_cg_cur) are
+   declared near the top of nvn_mtl.m because rp_begin_ex and dm_gfx_set_flag use them.
+
+   The environment-probe filter (fragment f3fc460c) renders the six faces of one cube level through six colour attachments
+   with one triangle, in its own pass: 6 cubes x 2 levels = 12 passes per frame, each paying the ~50 us per-pass cost of
+   the M4 for 16x16 / 8x8 pixels of work. Here consecutive passes of that shape are taken off the replay (the draw's
+   state S, scissor and draw record are snapshotted, like the TBDR deferral) and landed as ONE layered pass per
+   (format, level size): attachment f is a six-layer temp 2D array for face f, the draw of cube c writes layer c (the
+   per-draw layer constant of the existing layered passes, vs_fn_for), and 36 single-slice copies move the faces from the
+   cubes into the temps before the pass (the pass loads the cube contents exactly, whatever the draw does) and back after
+   it. The six attachments must be six different textures: the Metal validation layer refuses six slice windows of one
+   texture even when the written layers are disjoint (scripts/diag/metal_cube_group_probe.m: layout A).
+
+   Safety: a group pends only across consecutive cube-face-set passes. Any other SetRenderTargets, any op that is not a
+   pure state / binding op (copies, dispatches, clears, counters, events, inline uniform updates), the end of the
+   submission, a second draw in a taken pass, and any draw that is not taken itself land the pending groups first, in
+   record order, so nothing can observe the cubes between the game's pass and the merged one. A member that reads a cube
+   another member already wrote is preceded by a flush (it would read the pre-pass copy otherwise). A group of one, or
+   a group whose attachments cannot be matched to the temps, is replayed as plain passes in order. */
+#else
 #if defined(GAME_W3)
 /* TOTK: cube-face-set pass groups ("cube merge", TOTK_CUBE_MERGE, default on; runtime `flag cube_merge 0|1`).
    Included by nvn_mtl.m before draw_inner; the globals it needs (g_cg, g_cg_on, g_cg_force_layers, g_cg_cur) are
@@ -64,12 +86,16 @@
    a group whose attachments cannot be matched to the temps, is replayed as plain passes in order. */
 #endif
 #endif
+#endif
 #define CG_MAX 6          // members (cubes) per group = temp layers
 #define CG_GROUPS 4       // groups pending at once (the game interleaves the two levels of each cube: two groups)
 #define CG_TEMPS 8        // cached temp sets (one per attachment format and level size)
 
 static int cg_on(void) {
     int v = atomic_load(&g_cg_on);
+#if defined(GAME_TOMODACHI)
+    if (v < 0) { const char *e = getenv("TOTK_CUBE_MERGE"); v = !(e && !strcmp(e, "0")); atomic_store(&g_cg_on, v); if (!v) MLOG("TOTK_CUBE_MERGE=0：立方体面通道合并关闭"); }
+#else
 #if defined(GAME_W3)
     if (v < 0) { const char *e = getenv("TOTK_CUBE_MERGE"); v = !(e && !strcmp(e, "0")); atomic_store(&g_cg_on, v); if (!v) MLOG("TOTK_CUBE_MERGE=0：立方体面通道合并关闭"); }
 #else
@@ -77,6 +103,7 @@ static int cg_on(void) {
     if (v < 0) { const char *e = getenv("PSV_CUBE_MERGE"); v = !(e && !strcmp(e, "0")); atomic_store(&g_cg_on, v); if (!v) MLOG("PSV_CUBE_MERGE=0：立方体面通道合并关闭"); }
 #else
     if (v < 0) { const char *e = getenv("TOTK_CUBE_MERGE"); v = !(e && !strcmp(e, "0")); atomic_store(&g_cg_on, v); if (!v) MLOG("TOTK_CUBE_MERGE=0：立方体面通道合并关闭"); }
+#endif
 #endif
 #endif
     return v && lay_on();
@@ -104,6 +131,10 @@ static int cg_op_safe(unsigned op) {
     switch (op) {
         case OP_END: case OP_JUMP: case OP_BEGIN: case OP_CALL: case OP_VIEWPORTS: case OP_SCISSOR: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM:
         case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX:
+#if defined(GAME_TOMODACHI)
+        case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_RASTER_DISCARD:
+        case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_ENABLE: case OP_RENDER_COND: case OP_DRAW: case OP_DRAW_IDX: case OP_SET_RT: return 1;
+#else
 #if defined(GAME_W3)
         case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_PATCH_SIZE: case OP_RASTER_DISCARD:
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_ENABLE: case OP_RENDER_COND: case OP_DRAW: case OP_DRAW_IDX: case OP_SET_RT: return 1;
@@ -113,6 +144,7 @@ static int cg_op_safe(unsigned op) {
         case OP_ALPHA_REF: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_ENABLE: case OP_RENDER_COND: case OP_DRAW: case OP_DRAW_IDX: case OP_SET_RT: return 1;
 #else
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_ENABLE: case OP_RENDER_COND: case OP_DRAW: case OP_DRAW_IDX: case OP_SET_RT: return 1;
+#endif
 #endif
 #endif
         default: return 0;
@@ -182,22 +214,66 @@ static id<MTLComputePipelineState> cg_pso(int out) {
 static id<MTL4ArgumentTable> cg_table(void) {
     static id<MTL4ArgumentTable> t;
     if (!t) { MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new]; d.maxTextureBindCount = 12; d.maxBufferBindCount = 1; NSError *e = nil;
+#if defined(GAME_TOMODACHI)
+#if DM_NVN_M3
+        t = [M3ArgTable new]; if (!t) MDIE("cube-merge argument table: %s", e.localizedDescription.UTF8String); }
+#else
         t = [g_dev newArgumentTableWithDescriptor:d error:&e]; if (!t) MDIE("cube-merge argument table: %s", e.localizedDescription.UTF8String); }
+#endif
+#else
+        t = [g_dev newArgumentTableWithDescriptor:d error:&e]; if (!t) MDIE("cube-merge argument table: %s", e.localizedDescription.UTF8String); }
+#endif
     return t;
 }
 // 1 = done by the kernel, 0 = the caller blits (no kernel, or a cube the copy-out could not write)
 static int cg_copy_kernel(int out, const cg_group *g, const cg_temp *tp, __strong id<MTLTexture> *ct) {
     id<MTLComputePipelineState> ps = cg_pso(out); if (!ps) return 0;
     if (out) for (int c = 0; c < g->n; c++) if (!(ct[c].usage & MTLTextureUsageShaderWrite)) { g_cg.blit_out++; return 0; }
+#if defined(GAME_TOMODACHI)
+#if DM_NVN_M3
+    /* Metal 3 的 blit() 是真正的 blit 编码器，不能设置计算管线/派发：单开一个 compute 编码器，编完立刻结束。
+       Metal 3's blit() is a real blit encoder and cannot take a compute pipeline or a dispatch: open a
+       compute encoder of its own and end it before returning. */
+    id<MTL4ComputeCommandEncoder> b = enc_c_begin(NULL);
+#else
+    id<MTL4ComputeCommandEncoder> b = blit();
+#endif
+    id<MTL4ArgumentTable> at = cg_table();
+#if DM_NVN_M3
+    m3_attach(at, b, M3_STAGE_COMPUTE);   /* M3 参数表是立即绑定：先挂到编码器，后面的 setTexture/setAddress 才落得进去 | Metal 3 binds immediately: attach before the setters */
+    for (int c = 0; c < 6; c++) [at setTexture:ct[c < g->n ? c : 0] atIndex:(NSUInteger)c];   // unused slots repeat cube 0 (never touched: c < n)
+    for (int f = 0; f < 6; f++) [at setTexture:tp->t[f] atIndex:(NSUInteger)(6 + f)];
+#else
+    for (int c = 0; c < 6; c++) [at setTexture:ct[c < g->n ? c : 0].gpuResourceID atIndex:(NSUInteger)c];
+    for (int f = 0; f < 6; f++) [at setTexture:tp->t[f].gpuResourceID atIndex:(NSUInteger)(6 + f)];
+#endif
+#else
     id<MTL4ComputeCommandEncoder> b = blit(); id<MTL4ArgumentTable> at = cg_table();
     for (int c = 0; c < 6; c++) [at setTexture:ct[c < g->n ? c : 0].gpuResourceID atIndex:(NSUInteger)c];   // unused slots repeat cube 0 (never touched: c < n)
     for (int f = 0; f < 6; f++) [at setTexture:tp->t[f].gpuResourceID atIndex:(NSUInteger)(6 + f)];
+#endif
     id<MTLBuffer> pb; size_t off = arena_alloc(64, &pb); uint32_t *p = (uint32_t *)((uint8_t *)pb.contents + off); memset(p, 0, 64);
     p[0] = (uint32_t)g->n; p[1] = (uint32_t)out; for (int c = 0; c < g->n; c++) p[4 + c] = (uint32_t)g->m[c].lv;
     [at setAddress:pb.gpuAddress + off atIndex:0];
+#if defined(GAME_TOMODACHI)
+#if DM_NVN_M3
+    [b setComputePipelineState:ps];
+#else
     [b setArgumentTable:at]; [b setComputePipelineState:ps];
+#endif
+#else
+    [b setArgumentTable:at]; [b setComputePipelineState:ps];
+#endif
     [b dispatchThreads:MTLSizeMake(g->w, g->h, 6 * (NSUInteger)g->n) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+#if defined(GAME_TOMODACHI)
+#if DM_NVN_M3
+    m4_end(b); args_dirty_all();
+#else
     [b setArgumentTable:g_ct]; args_dirty_all();   // the replay's own dispatches re-bind their table and arguments
+#endif
+#else
+    [b setArgumentTable:g_ct]; args_dirty_all();   // the replay's own dispatches re-bind their table and arguments
+#endif
     g_cg.kcopies++; return 1;
 }
 static void cg_member_state(const cg_member *m) {   // the member's state, as at its draw

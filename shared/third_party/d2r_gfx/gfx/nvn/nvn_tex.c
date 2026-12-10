@@ -1,6 +1,14 @@
 // NVN 贴图的存储尺寸 / 对齐 / 各级偏移（Tegra X1 块线性布局）。
+#if defined(GAME_TOMODACHI)
+// 算法移植自 deko3d source/dk_image.cpp（zlib 许可，Copyright (C) 2018-2020 fincs）：
+#else
 // 基于 deko3d source/dk_image.cpp（zlib 许可，Copyright (C) 2018-2020 fincs），自动块高按 NVN SDK 的整除规则修正：
+#endif
 //   一个 GOB = 64 字节 × 8 行 = 512 字节；块高（tileH，单位 GOB）按「高度×1.5」挑；各级按块对齐累加。
+#if defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+// 游戏的预排布贴图（SetPackagedTextureLayout）带 8 字节布局参数：第 0 字节 = 块高 log2（真游戏 16 例对照得出，
+// 其中 4 例与自动算法不同），有它时以它为准。
+#else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_XC3)
 // 游戏的预排布贴图（SetPackagedTextureLayout）带 8 字节布局参数：第 0 字节 = 块高 log2（真游戏 16 例对照得出，
 // 其中 4 例与自动算法不同），有它时以它为准。
@@ -19,9 +27,18 @@
 #endif
 #endif
 #endif
+#endif
 // Storage size / alignment / per-level offsets of NVN textures (Tegra X1 block-linear layout).
+#if defined(GAME_TOMODACHI)
+// The algorithm is ported from deko3d source/dk_image.cpp (zlib license, Copyright (C) 2018-2020 fincs):
+#else
 // Based on deko3d source/dk_image.cpp (zlib license, Copyright (C) 2018-2020 fincs), with NVN SDK integer rounding for automatic tile height:
+#endif
 //   one GOB = 64 bytes × 8 rows = 512 bytes; the block height (tileH, in GOBs) is picked by 'height×1.5'; levels are accumulated with block alignment.
+#if defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+// The game's packaged textures (SetPackagedTextureLayout) carry 8 bytes of layout parameters: byte 0 = log2 of the block height (derived by comparing 16 cases from the real game,
+// 4 of which differ from the automatic algorithm); when present it takes precedence.
+#else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_XC3)
 // The game's packaged textures (SetPackagedTextureLayout) carry 8 bytes of layout parameters: byte 0 = log2 of the block height (derived by comparing 16 cases from the real game,
 // 4 of which differ from the automatic algorithm); when present it takes precedence.
@@ -37,6 +54,7 @@
 // The game's packaged textures (SetPackagedTextureLayout) carry 8 bytes of layout parameters: byte 0's low nibble = log2 of the block height, its high nibble = log2 of the
 // block depth (3D); when present they take precedence. CUBEMAP_ARRAY depth already counts layer-faces (a multiple of 6), not cubes. These two rules and linear sizes in
 // pixel rows were found by digitalhivehub against the original NVN driver run under emulation (nxnative PR #11, 98fc8a0 / bacf2cb).
+#endif
 #endif
 #endif
 #endif
@@ -89,6 +107,9 @@ static void shape(const nvn_texdesc *d, unsigned *dpl, int *layered, uint32_t *w
         case 2: *dpl = 3; break;                                        // 3D
         case 4: case 6: *dpl = 2; *layered = 1; break;                  // 2D_ARRAY / MS_ARRAY
         case 8: *dpl = 2; *z = 6; *layered = 1; break;                  // CUBEMAP
+#if defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+        case 9: *dpl = 2; *z = d->depth * 6; *layered = 1; break;       // CUBEMAP_ARRAY
+#else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_XC3)
         case 9: *dpl = 2; *z = d->depth * 6; *layered = 1; break;       // CUBEMAP_ARRAY
 #else
@@ -99,6 +120,7 @@ static void shape(const nvn_texdesc *d, unsigned *dpl, int *layered, uint32_t *w
         case 9: *dpl = 2; *z = d->depth * 6; *layered = 1; break;       // CUBEMAP_ARRAY
 #else
         case 9: *dpl = 2; *layered = 1; break;                          // CUBEMAP_ARRAY（depth 已是层面数 | depth already counts layer-faces）
+#endif
 #endif
 #endif
 #endif
@@ -136,10 +158,14 @@ static uint64_t level_offset(const nvn_texdesc *d, unsigned level, unsigned dpl,
 static int minimal_layout_on(void) {
     static _Atomic int enabled = -1;
     int value = atomic_load(&enabled);
+#if defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+    if (value < 0) { const char *e = getenv("TOTK_MINIMAL_LAYOUT"); value = !(e && !strcmp(e, "0")); atomic_store(&enabled, value); }
+#else
 #if defined(GAME_PSV)
     if (value < 0) { const char *e = getenv("PSV_MINIMAL_LAYOUT"); value = !(e && !strcmp(e, "0")); atomic_store(&enabled, value); }
 #else
     if (value < 0) { const char *e = getenv("TOTK_MINIMAL_LAYOUT"); value = !(e && !strcmp(e, "0")); atomic_store(&enabled, value); }
+#endif
 #endif
     return value;
 }
@@ -170,6 +196,9 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
     if (nvn_tex_is_linear(d)) {                                            // Pitch storage: explicit stride, otherwise 32-byte (LINEAR) / 128-byte (LINEAR_RENDER_TARGET) alignment
         o->align = (d->flags & 0x40) ? 128 : 32;
         uint32_t stride = nvn_tex_linear_stride(d);
+#if defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
+        o->layer_size = o->size = (uint64_t)stride * blk(h, t.bh);
+#else
 #if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_XC3)
         o->layer_size = o->size = (uint64_t)stride * blk(h, t.bh);
 #else
@@ -183,9 +212,27 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
 #endif
 #endif
 #endif
+#endif
         return;
     }
     unsigned tileH = 0, tileD = 0;
+#if defined(GAME_LM3) || defined(GAME_ORI)
+    /* NVN truncates height*1.5 to whole GOB rows before choosing the power of
+       two. Rounding up here changes e.g. 40 BC rows from H2 to H3 even when
+       the total allocation size is unchanged, so padding becomes black texels. */
+    if (dpl == 2) { uint32_t ah = blk(h * sy, t.bh); static int mode = -1; if (mode < 0) { const char *e = getenv("LM3_TILE_MODE"); mode = e ? atoi(e) : 0; }
+        uint32_t g = mode == 1 ? (ah + ah / 2 + 7) / 8 : mode == 2 ? (ah + 7) / 8 : (ah + ah / 2) / 8;
+        tileH = d->pkg_block_h ? (unsigned)d->pkg_block_h - 1 : pick_tile(g); }
+#elif defined(GAME_TOMODACHI)
+    /* NVN truncates to whole GOB rows before choosing the power of two.
+       Rounding up can read padding instead of texture blocks at the same allocation size. */
+    if (dpl == 2) { uint32_t ah = blk(h * sy, t.bh); tileH = d->pkg_block_h ? (unsigned)d->pkg_block_h - 1 : pick_tile((ah + ah / 2) / 8); }
+#elif defined(GAME_UNICORN)
+    /* NVN truncates height*1.5 to whole GOB rows before choosing the power of
+       two. Rounding up here changes e.g. 40 BC rows from H2 to H3 even when
+       the total allocation size is unchanged, so padding becomes black texels. */
+    if (dpl == 2) { uint32_t ah = blk(h * sy, t.bh); tileH = d->pkg_block_h ? (unsigned)d->pkg_block_h - 1 : pick_tile((ah + ah / 2) / 8); }
+#else
     /* NVN truncates height*1.5 to whole GOB rows before choosing the power of
        two. Rounding up here changes e.g. 40 BC rows from H2 to H3 even when
        the total allocation size is unchanged, so padding becomes black texels. */
@@ -203,6 +250,7 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
         if (dpl >= 2) tileH = pl & 0xF;
         if (dpl == 3) tileD = pl >> 4;
     } else if (dpl == 2) { uint32_t ah = blk(h * sy, t.bh); tileH = pick_tile((ah + ah / 2) / 8); }
+#endif
 #endif
 #endif
 #endif

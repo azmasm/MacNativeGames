@@ -5,6 +5,9 @@
 // Ordering convention (to avoid repeating the GO_MAP_SHARE corrupted-picture mistake of the x86 route): every visible effect of "GPU completion" (sync object ready, event values, counters)
 // happens only after the Metal command buffer has actually completed; CPU-side waits look only at the completed value of the MTLSharedEvent.
 #pragma once
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+int mtl_probe_writeback(void);
+#endif
 #include <stdint.h>
 #include <stddef.h>
 
@@ -30,6 +33,11 @@ void mtl_res_snapshot(mtl_res_count *out);
 // 一次提交：begin → 若干操作 → commit（返回本次提交完成时的栅栏值）
 // One submit: begin -> several operations -> commit (returns the fence value at which this submit completes)
 void mtl_sub_begin(void);
+#if defined(GAME_MVDK) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+/* TOTK: uniform contents as of the submit call. capture runs in nvnQueueSubmitCommands (game thread) when the replay is
+   handed to the translation thread; snapshot_cap builds the submission's copies at the start of its replay (cap may be
+   NULL: copy from memory now) and frees cap. */
+#else
 #if defined(GAME_PSV)
 /* uniform contents as of the submit call. capture runs in nvnQueueSubmitCommands (game thread) when the replay is
    handed to the translation thread; snapshot_cap builds the submission's copies at the start of its replay (cap may be
@@ -39,6 +47,7 @@ void mtl_sub_begin(void);
    handed to the translation thread; snapshot_cap builds the submission's copies at the start of its replay (cap may be
    NULL: copy from memory now) and frees cap. */
 #endif
+#endif
 void *mtl_sub_capture_ubos(const uint64_t *h, int n);
 void mtl_sub_snapshot_ubos_cap(const uint64_t *h, int n, void *cap);
 void mtl_sub_copy(uint64_t src, uint64_t dst, uint64_t n);               // GPU 时序上的缓冲拷贝 | Buffer copy in GPU ordering
@@ -46,35 +55,59 @@ void mtl_sub_event(volatile uint32_t *val, uint32_t mode, uint32_t v);   // 完�
 void mtl_sub_counter(uint64_t addr, uint32_t type);                       // 完成后写计数器记录 | Write the counter record after completion
 uint64_t mtl_sub_commit(void);
 int mtl_probe_vertex_streams(void);
+#if defined(GAME_MVDK) || defined(GAME_TOMODACHI)
+#elif defined(GAME_WONDER)
+int mtl_probe_vertex_input_types(void);
+int mtl_probe_fragment_output_types(void);
+int mtl_probe_pipeline_archive(void);
+#else
 #if defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
 #if defined(GAME_XCX)
 int mtl_probe_xcx_wind(void);
 #endif
 #endif
+#endif
 int mtl_probe_arg_epoch(void);
 int mtl_probe_tex_slots(void);
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+int mtl_probe_sampler_border(void);
+#elif defined(GAME_TOMODACHI)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 int mtl_probe_sampler_border(void);
 #endif
+#endif
 int mtl_probe_pool_retire(void);
 int mtl_probe_anomaly(void);
+#if defined(GAME_MVDK) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+int mtl_probe_widen(void);     // TOTK: standalone probes of isolated GPU paths (die on mismatch, return checked count)
+#else
 #if defined(GAME_PSV)
 int mtl_probe_widen(void);     // standalone probes of isolated GPU paths (die on mismatch, return checked count)
 #else
 int mtl_probe_widen(void);     // TOTK: standalone probes of isolated GPU paths (die on mismatch, return checked count)
 #endif
+#endif
 int mtl_probe_blockrt(void);
+#if defined(GAME_MVDK) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_TMNT)
 int mtl_probe_draw_texture_clear(void);
+#endif
 #endif
 int mtl_probe_midclear(void);
 int mtl_probe_srgb_view(void);
 int mtl_probe_storage_view(void);
 int mtl_probe_compressed_alias(void);
 int mtl_probe_linear_rt_upload(void);
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+int mtl_probe_texels_region(void);
+#elif defined(GAME_TOMODACHI)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 int mtl_probe_texels_region(void);
+#endif
 #endif
 int mtl_probe_texture_retire(void);
 int mtl_probe_ds_clear(void);
@@ -82,12 +115,18 @@ int mtl_probe_ub_rename(void);
 int mtl_probe_ubo_snapshot(void);
 int mtl_probe_drv_c0(void);
 int mtl_probe_dispatch_chain(void);
+#if defined(GAME_TOMODACHI)
+#else
 int mtl_probe_copy_alias(void);
+#endif
 int mtl_probe_layer_merge(void);
 int mtl_probe_cube_merge(void);
 void mtl_cube_merge_stats(uint64_t v[4]);
 int mtl_probe_winding(void);
 int mtl_probe_depth_output(void);
+#if defined(GAME_TOMODACHI)
+int mtl_probe_depth_feedback(void);
+#endif
 int mtl_probe_tile(void);
 
 uint64_t mtl_last_fence(void);                       // 最近一次提交的栅栏值（0 = 从未提交） | Fence value of the most recent submit (0 = never submitted)
@@ -99,6 +138,8 @@ void mtl_ui_ghost(int on, float px, float py, const float grid[4], float cx, flo
 int mtl_ui_ghost_rect(float r[4]);   // 上面认到的那件货的屏幕矩形（归一化）；还没认到返回 0 | Screen rectangle (normalized) of the item recognized above; returns 0 if not recognized yet
 
 int mtl_probe_upload_batch(void);
+#if defined(GAME_MVDK) || defined(GAME_TOMODACHI) || defined(GAME_WONDER)
+#else
 #if defined(GAME_PSV) || defined(GAME_SSBU)
 #elif defined(GAME_TMNT)
 
@@ -108,5 +149,6 @@ void mtl_set_origin_lower_left(int on);
 
 int mtl_probe_indexed_quads(void);
 int mtl_probe_raster_discard(void);
+#endif
 #endif
 #endif
