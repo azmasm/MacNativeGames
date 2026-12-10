@@ -2,6 +2,12 @@
 #pragma once
 #import <Metal/Metal.h>
 
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* Odyssey supports off / 60+60 only, at a nominal 120 Hz window-screen rate.
+   Key 2 toggles the request; nonzero legacy modes map to the same 60+60 request.
+   The request survives unsupported screen rates, while generation is suspended.
+   mfx_latch applies the effective mode at a game-frame boundary. */
+#else
 #if defined(GAME_PLA)
 /* Frame interpolation modes (user, 2026-10-16 night: key 2 cycles off -> 30+30 -> 50+50 -> uncapped -> off):
    MFX_30   the game renders 30 frames a second, MetalFX makes the frame between ("30+30");
@@ -36,8 +42,12 @@
 #endif
 #endif
 #endif
+#endif
 #include "totk_mfx_mode.h"
 const char *mfx_mode_name(int mode);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+void mfx_set(int mode);  // mode < 0 cycles the requested mode
+#else
 #if defined(GAME_PLA)
 void mfx_set(int mode);  // mode < 0 cycles the requested mode
 #else
@@ -46,6 +56,7 @@ void mfx_set(int mode);
 int mfx_requested(void);   // the mode the player picked (the settings panel)  // mode < 0 cycles the requested mode
 #else
 void mfx_set(int mode);  // mode < 0 cycles the requested mode
+#endif
 #endif
 #endif
 int mfx_latch(void);     // at the game's present, after this frame's interpolation: take the requested mode; 1 = it changed
@@ -57,11 +68,14 @@ id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h);
 void mfx_note_scene(void);
 void mfx_note_depth(id<MTLTexture> depth);
 void mfx_note_camera(const float *cam, int n);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_PLA)
 /* PLA: the depth buffer is reversed (1 at the near plane, 0 at the far plane, clip z in 0..1), so the motion-vector kernel
    must not map the depth texel from 0..1 to -1..1 and MetalFX has to be told the reversed range. TOTK keeps (2, -1, not
    reversed) unless this is called; called once by the PLA camera hook in nvn_mtl.m. */
 void mfx_set_depth_convention(double zscale, double zoff, int reversed);
+#endif
 #endif
 id<MTLResidencySet> mfx_residency(void);   // our textures; the queue adds it once
 // At the game's present. prepare: checks this frame's inputs and returns the output slot of the interpolated frame

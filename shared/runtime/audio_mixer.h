@@ -2,6 +2,8 @@
 #pragma once
 #include "audio_renderer.h"
 #include "ipc.h"
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
 #if defined(GAME_DREAD)
@@ -12,6 +14,7 @@
    stopping for the rest of the frame left a gap of up to 5 ms every 325 ms, the tick in the movie and the music
    (2026-11-13). audio_renderer.c advance_voice and the mixer's walk follow it alike. */
 #define AUDIO_EOS_PLAYS_ON 1
+#endif
 #endif
 #endif
 #include <pthread.h>
@@ -25,11 +28,19 @@ typedef struct {
     uint32_t flush, flush_from;    /* FlushWaveBuffers requested since the last render frame, from the client's current buffer */
     unsigned index; uint64_t offset; double fraction; int32_t loops_done;
     uint64_t played; uint32_t consumed, drops;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     uint64_t dry_at;               /* diagnostic: render frame + 1 when a playing stream ran out of samples, 0 while it has some */
 #endif
+#endif
     struct { int16_t history[2]; int32_t buffer; uint64_t at; } adpcm;   /* DSP-ADPCM decode cursor (buffer slot, next sample) and history */
     float biquad_state[2][6][2];   /* filter, channel, transposed direct-form II delays */
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    /* Volume ramps and depop, as the DSP does them (audio_mixer.c, voice_ramp_mix): the volume the last frame ended at,
+       whether the voice was playing in the last frame, and the last sample it added to each buffer of its mix. */
+    float prev_volume; uint8_t ramp_ready, was_started, fade_in; float last[6][24];   /* fade_in: a new voice that starts over a kept tail ramps up from 0 */
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
 #if defined(GAME_DREAD)
@@ -48,6 +59,7 @@ typedef struct {
 #endif
 #endif
 #endif
+#endif
 } ServerVoice;
 
 enum { SV_STOPPED, SV_STARTED, SV_PAUSED, SV_STOPPING };
@@ -55,12 +67,18 @@ typedef struct AudioRenderer {
     AudrenParameter param;
     pthread_mutex_t lock; pthread_t thread; int running;
     uint32_t state, revision, time_limit, event; int logged;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     float voice_drop; int voice_drop_set;   /* SetVoiceDropParameter (15.0.0+, Breath of the Wild 1.9.0): kept, never used */
 #endif
+#endif
     uint64_t behavior_flags, elapsed_frames;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     uint64_t gaps, gap_frames;   /* diagnostic: a started stream ran dry and got its next buffer later (an audible gap), frames it was dry */
+#endif
 #endif
     uint64_t stop_released, empty_played, flushed, logged_released;   /* wave buffers given back by Stop / without samples / by FlushWaveBuffers */
     ServerVoice *voices; AudrenPoolIn *pools; AudrenMixIn *mixes; AudrenSinkIn *sinks; AudrenEffectIn *effects; AudrenChannelIn *channels;
@@ -76,12 +94,16 @@ void audio_mixer_effect_result(AudioRenderer *r, int id, void *output, unsigned 
 uint32_t audio_mixer_sink_written(AudioRenderer *r, int id);
 void audio_mixer_render(AudioRenderer *r, double seconds);   /* called with r->lock held, after audio_voices_prepare, before voices advance */
 void audio_voices_prepare(AudioRenderer *r);                 /* audio_renderer.c: each render frame's voice state changes (flush, stop, start) */
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+int audio_mixer_voice_release(AudioRenderer *r, ServerVoice *v);   /* queues the tail of a stopped or paused voice before audio_renderer.c resets it; 1 if it did */
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
 #if defined(GAME_DREAD) || defined(GAME_EOW)
 #else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 int audio_mixer_voice_release(AudioRenderer *r, ServerVoice *v);   /* queues the tail of a stopped or paused voice before audio_renderer.c resets it; 1 if it did */
+#endif
 #endif
 #endif
 #endif

@@ -20,17 +20,24 @@
 #define WORK_BUFFER_BYTES 0x10000u                      /* host keeps its state in host memory */
 #define BEHAVIOR_OUT 0xb0u
 #define RENDER_INFO_OUT 0x10u
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_PLA)
 /* PLA_AUDIO_TRACE=1 (diagnostic): every audren request, so a client that opens the service but never creates a renderer
    is visible in the log. */
 #define AUDIO_TRACE(what) do { if (getenv("PLA_AUDIO_TRACE")) fprintf(stderr, "[audiotrace] %s cmd=%u na=%u nb=%u nx=%u nc=%u ncopy=%u\n",     (what), (unsigned)rq->cmd, rq->na, rq->nb, rq->nx, rq->nc, rq->ncopy); } while (0)
 #endif
+#endif
 
 static int revision_number(uint32_t rev) { return (int)(rev >> 24) - '0'; }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+static void need(int c, const char *m) { if (!c) { fprintf(stderr, "[totk-audio] %s\n", m); runtime_fail("audio renderer protocol"); } }
+#else
 #if defined(GAME_PSV)
 static void need(int c, const char *m) { if (!c) { fprintf(stderr, "[psv-audio] %s\n", m); runtime_fail("audio renderer protocol"); } }
 #else
 static void need(int c, const char *m) { if (!c) { fprintf(stderr, "[totk-audio] %s\n", m); runtime_fail("audio renderer protocol"); } }
+#endif
 #endif
 
 static AudioRenderer *renderer_new(const AudrenParameter *p) {
@@ -56,23 +63,34 @@ static AudioRenderer *renderer_new(const AudrenParameter *p) {
 /* ---------- RequestUpdate ---------- */
 typedef struct { const uint8_t *p, *end; } Reader;
 static const uint8_t *take(Reader *in, uint32_t n, const char *what) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if ((size_t)(in->end - in->p) < n) { fprintf(stderr, "[totk-audio] input section %s (%u bytes) overruns request\n", what, n); runtime_fail("audio renderer protocol"); }
+#else
 #if defined(GAME_PSV)
     if ((size_t)(in->end - in->p) < n) { fprintf(stderr, "[psv-audio] input section %s (%u bytes) overruns request\n", what, n); runtime_fail("audio renderer protocol"); }
 #else
     if ((size_t)(in->end - in->p) < n) { fprintf(stderr, "[totk-audio] input section %s (%u bytes) overruns request\n", what, n); runtime_fail("audio renderer protocol"); }
+#endif
 #endif
     const uint8_t *p = in->p; in->p += n; return p;
 }
 static void voice_reset(ServerVoice *v) {
     memset(v->valid, 0, sizeof v->valid); memset(v->pending, 0, sizeof v->pending);
     v->state = SV_STOPPED; v->flush = 0; v->flush_from = 0;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    v->index = 0; v->offset = 0; v->fraction = 0; v->played = 0; v->consumed = 0; v->loops_done = 0;
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     v->index = 0; v->offset = 0; v->fraction = 0; v->played = 0; v->consumed = 0; v->loops_done = 0; v->dry_at = 0;
 #else
     v->index = 0; v->offset = 0; v->fraction = 0; v->played = 0; v->consumed = 0; v->loops_done = 0;
 #endif
+#endif
     memset(&v->adpcm, 0, sizeof v->adpcm); v->adpcm.buffer = -1;
     memset(v->biquad_state, 0, sizeof v->biquad_state);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    v->ramp_ready = 0; v->was_started = 0; memset(v->last, 0, sizeof v->last);   /* a new voice starts at its volume, with no depop */
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
 #if defined(GAME_DREAD)
@@ -84,10 +102,14 @@ static void voice_reset(ServerVoice *v) {
 #endif
 #endif
 #endif
+#endif
 }
 static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
     need(in->id < (uint32_t)r->param.voice_count, "voice id out of range");
     ServerVoice *v = &r->voices[in->id];
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    int tail = (in->is_new || !in->in_use) && audio_mixer_voice_release(r, v);   /* v->in still holds the old mix: a voice stopped in this request fades out instead of being cut */
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
 #if defined(GAME_DREAD)
@@ -99,13 +121,18 @@ static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
 #endif
 #endif
 #endif
+#endif
     if (in->is_new || !in->in_use) voice_reset(v);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (tail) v->fade_in = 1;   /* until the next frame, a new voice in this slot ramps up over the old tail, so the two do not add to a step (kept through later resets) */
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
 #if defined(GAME_DREAD) || defined(GAME_EOW)
 #else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     if (tail) v->fade_in = 1;   /* until the next frame, a new voice in this slot ramps up over the old tail, so the two do not add to a step (kept through later resets) */
+#endif
 #endif
 #endif
 #endif
@@ -137,6 +164,9 @@ static void skip_empty(AudioRenderer *r, ServerVoice *v) {
         if (b->loop && b->loop_count < 0) break;   /* an endless empty loop starves the voice, as on the DSP */
         v->valid[v->index] = 0; v->consumed++; v->offset = 0; v->loops_done = 0; v->index = (v->index + 1) & 3;
         if (r) r->empty_played++;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        if (b->end_of_stream) v->played = 0;   /* the DSP only restarts the played count and goes on with the next buffer */
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV)
         if (b->end_of_stream) { v->played = 0; break; }
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
@@ -154,17 +184,23 @@ static void skip_empty(AudioRenderer *r, ServerVoice *v) {
 #endif
 #endif
 #endif
+#endif
     }
 }
 static int stop_release(void) {
     static int on = -1;
     if (on < 0) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        const char *e = getenv("TOTK_AUDIO_STOP_RELEASE"); on = !(e && !strcmp(e, "0"));
+        if (!on) fprintf(stderr, "[totk-audio] TOTK_AUDIO_STOP_RELEASE=0: a stopped voice keeps its queued wave buffers (the old behaviour, for comparison)\n");
+#else
 #if defined(GAME_PSV)
         const char *e = getenv("PSV_AUDIO_STOP_RELEASE"); on = !(e && !strcmp(e, "0"));
         if (!on) fprintf(stderr, "[psv-audio] PSV_AUDIO_STOP_RELEASE=0: a stopped voice keeps its queued wave buffers (the old behaviour, for comparison)\n");
 #else
         const char *e = getenv("TOTK_AUDIO_STOP_RELEASE"); on = !(e && !strcmp(e, "0"));
         if (!on) fprintf(stderr, "[totk-audio] TOTK_AUDIO_STOP_RELEASE=0: a stopped voice keeps its queued wave buffers (the old behaviour, for comparison)\n");
+#endif
 #endif
     }
     return on;
@@ -188,8 +224,11 @@ void audio_voices_prepare(AudioRenderer *r) {
                 if (v->valid[i]) { v->consumed++; v->index = (v->index + 1) & 3; r->stop_released++; }
                 v->valid[i] = 0; v->pending[i] = 0;
             }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
             v->dry_at = 0;
+#endif
 #endif
             v->offset = 0; v->played = 0; v->fraction = 0; v->loops_done = 0;
             memset(&v->adpcm, 0, sizeof v->adpcm); v->adpcm.buffer = -1;
@@ -198,8 +237,11 @@ void audio_voices_prepare(AudioRenderer *r) {
         }
         if (v->state == SV_STARTED) {
             for (int i = 0; i < 4; i++) if (v->pending[i]) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
                 if (v->dry_at) { r->gaps++; r->gap_frames += r->elapsed_frames + 1 - v->dry_at; v->dry_at = 0; }
+#endif
 #endif
                 v->pending[i] = 0; v->valid[i] = 1;
                 if ((unsigned)i == v->index) { v->offset = 0; v->loops_done = 0; }
@@ -222,10 +264,14 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     const uint32_t npools = (uint32_t)ec + 4u * (uint32_t)vc;
     if (!r->logged) {
         r->logged = 1;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        fprintf(stderr, "[totk-audio] update REV%d sizes behavior=%u pools=%u voices=%u channels=%u effects=%u mixes=%u sinks=%u perf=%u splitters=%u render=%u total=%u out=%llu perf_out=%llu\n",
+#else
 #if defined(GAME_PSV)
         fprintf(stderr, "[psv-audio] update REV%d sizes behavior=%u pools=%u voices=%u channels=%u effects=%u mixes=%u sinks=%u perf=%u splitters=%u render=%u total=%u out=%llu perf_out=%llu\n",
 #else
         fprintf(stderr, "[totk-audio] update REV%d sizes behavior=%u pools=%u voices=%u channels=%u effects=%u mixes=%u sinks=%u perf=%u splitters=%u render=%u total=%u out=%llu perf_out=%llu\n",
+#endif
 #endif
                 revision_number(h.revision), h.behavior, h.memory_pools, h.voices, h.voice_resources, h.effects, h.mixes, h.sinks, h.performance, h.splitters, h.render_info, h.total,
                 (unsigned long long)out_size, (unsigned long long)perf_size);
@@ -250,6 +296,12 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     take(&in, h.render_info, "render info");
     need(in.p == in.end, "unconsumed update input");
 
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    /* Channel resources are positional: record i is resource i, the one a voice's channel_ids name. An unused record
+       keeps a stale id (often 0), so copying by id overwrote resource 0 (the front-left mix of voice 0) with an unused
+       record's zero mix. The server keeps an unused resource's mix (Eglantine/yuzu InfoUpdater::UpdateVoiceChannelResources).
+       After christianfurr's fork (c68ce332), where Ocarina of Time lost its front-left voice. */
+#else
 #if defined(GAME_TMNT)
 #else
     /* Channel resources are positional: record i is resource i, the one a voice's channel_ids name. An unused record
@@ -257,18 +309,34 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
        record's zero mix. The server keeps an unused resource's mix (Eglantine/yuzu InfoUpdater::UpdateVoiceChannelResources).
        After christianfurr's fork (c68ce332), where Ocarina of Time lost its front-left voice. */
 #endif
+#endif
     for (uint32_t i = 0; i < h.voice_resources / sizeof(AudrenChannelIn); i++) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_TMNT)
         /* Channel resources are indexed by their position in the update table.
            Unused entries may retain a stale ID, including one belonging to a
            live channel, so they must not replace its mix matrix. */
 #endif
+#endif
         if (chans[i].in_use) r->channels[i] = chans[i];
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        else r->channels[i].in_use = 0;
+#else
 #if defined(GAME_TMNT)
 #else
         else r->channels[i].in_use = 0;
 #endif
+#endif
     }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    /* Voices: a record in use names its voice by id; a record not in use names nothing (its id is stale, often 0) and
+       is skipped, so it can no longer reset a playing voice (InfoUpdater::UpdateVoices). A voice in use before this
+       request that no record in use names any more was stopped by the game: it gets the stop it got before (reset, and
+       Breath of the Wild's fade-out), once all records are read. */
+    uint8_t was_used[vc], named[vc];
+    for (int i = 0; i < vc; i++) { was_used[i] = r->voices[i].in.in_use; named[i] = 0; }
+#else
 #if defined(GAME_TMNT)
     uint8_t active_ids[1024] = {0}; /* renderer_new bounds voice_count */
 #else
@@ -279,6 +347,7 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     uint8_t was_used[vc], named[vc];
     for (int i = 0; i < vc; i++) { was_used[i] = r->voices[i].in.in_use; named[i] = 0; }
 #endif
+#endif
     for (int i = 0; i < vc; i++) {
         AudrenVoiceIn v;
         AudrenVoiceInV2 v2;
@@ -286,6 +355,14 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
             memcpy(&v2,voices+i*voice_stride,sizeof v2);memset(&v,0,sizeof v);
             memcpy(&v,v2.prefix,sizeof v2.prefix);
             memcpy((uint8_t *)&v+0x3c,v2.tail,sizeof v2.tail);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+            for(unsigned f=0;f<2;f++){
+                v.biquads[f].enable=v2.biquads[f].enable;
+                if(v.biquads[f].enable){
+                    for(unsigned c=0;c<3;c++)need(isfinite(v2.biquads[f].numerator[c]),"nonfinite voice biquad numerator");
+                    for(unsigned c=0;c<2;c++)need(isfinite(v2.biquads[f].denominator[c]),"nonfinite voice biquad denominator");
+                }
+#else
 #if defined(GAME_TMNT)
         }else memcpy(&v,voices+i*voice_stride,sizeof v);
         /* Unused table entries can also carry a stale ID. Resolve only active
@@ -304,7 +381,16 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
                     for(unsigned c=0;c<2;c++)need(isfinite(v2.biquads[f].denominator[c]),"nonfinite voice biquad denominator");
                 }
 #endif
+#endif
             }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        }else memcpy(&v,voices+i*voice_stride,sizeof v);
+        if(!v.in_use){
+            static unsigned stale;   /* evidence: the case that used to reset a playing voice */
+            if(v.id<(uint32_t)vc&&(int)v.id!=i&&was_used[v.id]&&stale<3)
+                fprintf(stderr,"[totk-audio] voice record %d is not in use and names voice %u, which is (%u of 3; before the fix this reset that voice)\n",i,v.id,++stale);
+            continue;
+#else
 #if defined(GAME_TMNT)
 #else
         }else memcpy(&v,voices+i*voice_stride,sizeof v);
@@ -314,16 +400,24 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
                 fprintf(stderr,"[totk-audio] voice record %d is not in use and names voice %u, which is (%u of 3; before the fix this reset that voice)\n",i,v.id,++stale);
             continue;
 #endif
+#endif
         }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        update_voice(r,&v);named[v.id]=1;
+#else
 #if defined(GAME_TMNT)
         update_voice(r,&v);
         active_ids[v.id] = 1;
 #else
         update_voice(r,&v);named[v.id]=1;
 #endif
+#endif
         ServerVoice *server=&r->voices[v.id];server->use_float_biquads=float_voices;
         if(float_voices)memcpy(server->float_biquads,v2.biquads,sizeof v2.biquads);
     }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    for (int i = 0; i < vc; i++) if (was_used[i] && !named[i]) { AudrenVoiceIn stop = {.id = (uint32_t)i}; update_voice(r, &stop); }
+#else
 #if defined(GAME_TMNT)
     for (int i = 0; i < vc; i++) if (!active_ids[i] && r->voices[i].in.in_use) {
         AudrenVoiceIn unused = {.id = (uint32_t)i};
@@ -332,11 +426,16 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
 #else
     for (int i = 0; i < vc; i++) if (was_used[i] && !named[i]) { AudrenVoiceIn stop = {.id = (uint32_t)i}; update_voice(r, &stop); }
 #endif
+#endif
     for (int i = 0; i < ec; i++) r->effects[i] = effects[i];
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (getenv("TOTK_AUDIO_DUMP")) { static unsigned dumped; unsigned active = 0; for (int i=0;i<ec;i++) if (effects[i].enabled && effects[i].type) active++;
+#else
 #if defined(GAME_PSV)
     if (getenv("PSV_AUDIO_DUMP")) { static unsigned dumped; unsigned active = 0; for (int i=0;i<ec;i++) if (effects[i].enabled && effects[i].type) active++;
 #else
     if (getenv("TOTK_AUDIO_DUMP")) { static unsigned dumped; unsigned active = 0; for (int i=0;i<ec;i++) if (effects[i].enabled && effects[i].type) active++;
+#endif
 #endif
         if (active > dumped) { dumped = active; FILE *f = fopen("analysis/audio-effects.bin", "wb"); if (f) { fwrite(effects, sizeof *effects, ec, f); fclose(f); } }
     }
@@ -350,6 +449,12 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     o.revision = REV(revision_number(h.revision) >= 1 ? revision_number(h.revision) : 1);
     o.memory_pools = npools * sizeof(AudrenPoolOut); o.voices = (uint32_t)vc * sizeof(AudrenVoiceOut);
     o.effects = (uint32_t)ec * eo; o.sinks = (uint32_t)sc * sizeof(AudrenSinkOut);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    /* The render info (the elapsed frame count) is answered from REV5 on (Eglantine/yuzu
+       BehaviorInfo::IsElapsedFrameCountSupported): SDK 4.4's REV4 (Mario Kart 8 Deluxe) gives no room for it. */
+    const int render_info = revision_number(h.revision) >= 5;
+    o.performance = 0x10; o.behavior = BEHAVIOR_OUT; o.render_info = render_info ? RENDER_INFO_OUT : 0;
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
     o.performance = 0x10; o.behavior = BEHAVIOR_OUT; o.render_info = RENDER_INFO_OUT;
 #else
@@ -366,11 +471,16 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
 #endif
 #endif
 #endif
+#endif
     o.total = (uint32_t)sizeof o + o.memory_pools + o.voices + o.effects + o.sinks + o.performance + o.behavior + o.render_info;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (o.total > out_size) { fprintf(stderr, "[totk-audio] output needs %u bytes, client gave %llu (effect out %u)\n", o.total, (unsigned long long)out_size, eo); runtime_fail("audio renderer output size"); }
+#else
 #if defined(GAME_PSV)
     if (o.total > out_size) { fprintf(stderr, "[psv-audio] output needs %u bytes, client gave %llu (effect out %u)\n", o.total, (unsigned long long)out_size, eo); runtime_fail("audio renderer output size"); }
 #else
     if (o.total > out_size) { fprintf(stderr, "[totk-audio] output needs %u bytes, client gave %llu (effect out %u)\n", o.total, (unsigned long long)out_size, eo); runtime_fail("audio renderer output size"); }
+#endif
 #endif
     memset(output, 0, out_size);
     uint8_t *w = output; memcpy(w, &o, sizeof o); w += sizeof o;
@@ -388,6 +498,9 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     for (int i = 0; i < sc; i++) { AudrenSinkOut so={0};if(r->sinks[i].type==SINK_CIRCULAR)so.last_written_offset=audio_mixer_sink_written(r,i);memcpy(w,&so,sizeof so);w += sizeof so; }
     w += 0x10;                                            /* performance: nothing written */
     w += BEHAVIOR_OUT;                                    /* behavior: no errors */
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (render_info) memcpy(w, &r->elapsed_frames, 8);
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
     memcpy(w, &r->elapsed_frames, 8);
 #else
@@ -398,6 +511,7 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     if (render_info) memcpy(w, &r->elapsed_frames, 8);
 #else
     memcpy(w, &r->elapsed_frames, 8);
+#endif
 #endif
 #endif
 #endif
@@ -417,6 +531,12 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v, double out_seconds) 
         if (v->offset < length) break;
         if (b->loop && (b->loop_count < 0 || v->loops_done < b->loop_count)) { v->loops_done++; v->offset = b->loop_start > b->start && b->loop_start < b->end ? (uint64_t)(b->loop_start - b->start) : 0; continue; }
         v->valid[v->index] = 0; v->consumed++; v->offset = 0; v->loops_done = 0; v->index = (v->index + 1) & 3;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        /* End of stream restarts the played count and the frame goes on with the next queued buffer (yuzu
+           DecodeFromWaveBuffers / Ryujinx DataSourceHelper). Stopping the frame there cut Super Mario Odyssey's
+           music, whose ADPCM stream marks every 14,336-sample buffer as an end: 64 silent samples every 0.3 s. */
+        if (b->end_of_stream) v->played = 0;
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV)
         if (b->end_of_stream) { v->played = 0; break; }
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
@@ -443,10 +563,14 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v, double out_seconds) 
 #endif
 #endif
 #endif
+#endif
         skip_empty(r, v);
     }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     if (samples && !v->valid[v->index] && !v->dry_at) v->dry_at = r->elapsed_frames + 1;
+#endif
 #endif
 }
 static void *render_thread(void *p) {
@@ -463,10 +587,14 @@ static void *render_thread(void *p) {
             r->elapsed_frames++;
             if (r->stop_released + r->empty_played + r->flushed != r->logged_released && r->elapsed_frames % 1000 == 0) {
                 r->logged_released = r->stop_released + r->empty_played + r->flushed;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+                fprintf(stderr, "[totk-audio] wave buffers given back: %llu by stopped voices, %llu without samples, %llu flushed (since start)\n",
+#else
 #if defined(GAME_PSV)
                 fprintf(stderr, "[psv-audio] wave buffers given back: %llu by stopped voices, %llu without samples, %llu flushed (since start)\n",
 #else
                 fprintf(stderr, "[totk-audio] wave buffers given back: %llu by stopped voices, %llu without samples, %llu flushed (since start)\n",
+#endif
 #endif
                         (unsigned long long)r->stop_released, (unsigned long long)r->empty_played, (unsigned long long)r->flushed);
             }
@@ -488,6 +616,8 @@ static IpcBuffer pick(const IpcBuffer *a, unsigned na, const IpcBuffer *b, unsig
     IpcBuffer x = i < na ? a[i] : (IpcBuffer){0}, y = i < nb ? b[i] : (IpcBuffer){0};
     return x.size ? x : y;
 }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
 /* Super Mario Odyssey (diagnostic, 2026-10-22): how evenly the game hands the renderer new sound. The renderer mixes a
    frame every 5 ms whether or not an update came; a voice the game starts waits for its next RequestUpdate. Every 1000
@@ -513,13 +643,20 @@ static void update_timing(const AudioRenderer *r) {
     pthread_mutex_unlock(&mu);
 }
 #endif
+#endif
 static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_PLA)
     AUDIO_TRACE("IAudioRenderer");
 #endif
+#endif
     AudioRenderer *r = s->state;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     if (rq->cmd == 4 || rq->cmd == 10) update_timing(r);
+#endif
 #endif
     switch (rq->cmd) {
     case 0: { int32_t v = r->param.sample_rate; IPC_OUT(rs, v); return; }
@@ -529,22 +666,34 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     case 4: case 10: {   /* RequestUpdate / RequestUpdateAuto: out(output), out(performance), in(input) */
         IpcBuffer in = pick(rq->a, rq->na, rq->x, rq->nx, 0);
         IpcBuffer out = pick(rq->b, rq->nb, rq->c, rq->nc, 0), perf = pick(rq->b, rq->nb, rq->c, rq->nc, 1);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        if (!r->logged) fprintf(stderr, "[totk-audio] RequestUpdate cmd %u in=%#llx+%#llx out=%#llx+%#llx perf=%#llx+%#llx (a%u b%u x%u c%u)\n", rq->cmd,
+#else
 #if defined(GAME_PSV)
         if (!r->logged) fprintf(stderr, "[psv-audio] RequestUpdate cmd %u in=%#llx+%#llx out=%#llx+%#llx perf=%#llx+%#llx (a%u b%u x%u c%u)\n", rq->cmd,
 #else
         if (!r->logged) fprintf(stderr, "[totk-audio] RequestUpdate cmd %u in=%#llx+%#llx out=%#llx+%#llx perf=%#llx+%#llx (a%u b%u x%u c%u)\n", rq->cmd,
 #endif
+#endif
             (unsigned long long)in.addr, (unsigned long long)in.size, (unsigned long long)out.addr, (unsigned long long)out.size, (unsigned long long)perf.addr, (unsigned long long)perf.size, rq->na, rq->nb, rq->nx, rq->nc);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        if (getenv("TOTK_AUDIO_PROBE") && in.addr < (1ull << 32)) {
+#else
 #if defined(GAME_PSV)
         if (getenv("PSV_AUDIO_PROBE") && in.addr < (1ull << 32)) {
 #else
         if (getenv("TOTK_AUDIO_PROBE") && in.addr < (1ull << 32)) {
 #endif
+#endif
             for (uint64_t hi = 0; hi < 0x100; hi++) { uint64_t a = (hi << 32) | in.addr; vm_size_t n = 0; uint32_t w = 0;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+                if (vm_read_overwrite(mach_task_self(), a, 4, (vm_address_t)&w, &n) == KERN_SUCCESS && (w & 0xffffff) == 0x564552) fprintf(stderr, "[totk-audio] probe: header at %#llx\n", (unsigned long long)a); }
+#else
 #if defined(GAME_PSV)
                 if (vm_read_overwrite(mach_task_self(), a, 4, (vm_address_t)&w, &n) == KERN_SUCCESS && (w & 0xffffff) == 0x564552) fprintf(stderr, "[psv-audio] probe: header at %#llx\n", (unsigned long long)a); }
 #else
                 if (vm_read_overwrite(mach_task_self(), a, 4, (vm_address_t)&w, &n) == KERN_SUCCESS && (w & 0xffffff) == 0x564552) fprintf(stderr, "[totk-audio] probe: header at %#llx\n", (unsigned long long)a); }
+#endif
 #endif
             runtime_fail("probe done");
         }
@@ -558,11 +707,14 @@ static void renderer_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *r
     case 7: rs->copy[rs->ncopy++] = runtime_event_readable(r->event); return;
     case 8: r->time_limit = IPC_ARG(rq, uint32_t, 0); return;
     case 9: { uint32_t v = r->time_limit ? r->time_limit : 100; IPC_OUT(rs, v); return; }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     /* Set/GetVoiceDropParameter (15.0.0+, Breath of the Wild 1.9.0): the scale of the voice-drop estimate when rendering
        runs over its time limit. This mixer never drops voices, so the value is only kept and given back (default 1). */
     case 12: r->voice_drop = IPC_ARG(rq, float, 0); r->voice_drop_set = 1; return;
     case 13: { float v = r->voice_drop_set ? r->voice_drop : 1.0f; IPC_OUT(rs, v); return; }
+#endif
 #endif
     default: ipc_unimplemented(s, rq);
     }
@@ -576,8 +728,11 @@ static void renderer_close(void *p) {
 
 /* ---------- IAudioRendererManager ---------- */
 static void manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_PLA)
     AUDIO_TRACE("audren manager");
+#endif
 #endif
     switch (rq->cmd) {
     case 0: {   /* OpenAudioRenderer(param, pad, work size, aruid; copy tmem, process) */
@@ -586,10 +741,14 @@ static void manager_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs
         AudioRenderer *r = renderer_new(&p);
         r->running = 1; audio_mixer_open(r);
         need(pthread_create(&r->thread, NULL, render_thread, r) == 0, "render thread");
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        fprintf(stderr, "[totk-audio] renderer open %d Hz x%d, voices %d effects %d submixes %d sinks %d splitters %d/%d REV%d\n", p.sample_rate, p.sample_count,
+#else
 #if defined(GAME_PSV)
         fprintf(stderr, "[psv-audio] renderer open %d Hz x%d, voices %d effects %d submixes %d sinks %d splitters %d/%d REV%d\n", p.sample_rate, p.sample_count,
 #else
         fprintf(stderr, "[totk-audio] renderer open %d Hz x%d, voices %d effects %d submixes %d sinks %d splitters %d/%d REV%d\n", p.sample_rate, p.sample_count,
+#endif
 #endif
                 p.voice_count, p.effect_count, p.submix_count, p.sink_count, p.splitter_count, p.splitter_destination_count, revision_number(p.revision));
         rs->move[rs->nmove++] = runtime_ipc_new_session("IAudioRenderer", renderer_handler, r, renderer_close);
@@ -607,6 +766,8 @@ __attribute__((constructor)) static void register_audio(void) { runtime_audio_re
 /* ---------- make probe-audio: mixer checks on constructed renderer state (no game, no audio device) ---------- */
 int audio_mixer_read(AudioRenderer *r, float *lr, int frames);
 static int near(float a, float b) { return fabsf(a - b) <= 1e-4f; }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#else
 #if defined(GAME_TMNT)
 /* A full REV8 update may contain unused entries whose IDs still refer to a
    live voice or channel. Exercise the wire parser, not just update_voice(). */
@@ -658,6 +819,7 @@ static int probe_unused_audio_records(void) {
     return 5;
 }
 #endif
+#endif
 /* Complete REV15 wire request -> parser -> float voice/splitter filters -> sink.
  * Expected samples use separate double-precision recurrences, including state
  * across two requests. Coefficients deliberately cannot be represented in Q14. */
@@ -686,10 +848,14 @@ static int probe_rev15(void){
         AudrenSinkIn sink={.type=SINK_DEVICE,.in_use=1,.input_count=2,.inputs={0,1}};memcpy(at,&sink,sizeof sink);
         request_update(r,input,h.total,output,sizeof output,0);
         AudrenHeader reply;memcpy(&reply,output,sizeof reply);need(reply.revision==REV(15)&&reply.voices==sizeof(AudrenVoiceOut)&&reply.total<=sizeof output,"REV15 probe response");
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        if(getenv("TOTK_AUDIO_REV15_NEGATIVE"))r->voices[0].use_float_biquads=0;
+#else
 #if defined(GAME_PSV)
         if(getenv("PSV_AUDIO_REV15_NEGATIVE"))r->voices[0].use_float_biquads=0;
 #else
         if(getenv("TOTK_AUDIO_REV15_NEGATIVE"))r->voices[0].use_float_biquads=0;
+#endif
 #endif
         audio_voices_prepare(r);audio_mixer_render(r,240.0/48000);advance_voice(r,&r->voices[0],240.0/48000);
         float samples[480];need(audio_mixer_read(r,samples,240)==240,"REV15 probe ring");
@@ -703,6 +869,79 @@ static int probe_rev15(void){
     free(input);audio_mixer_close(r);free(r->voices);free(r->pools);free(r->mixes);free(r->sinks);free(r->effects);free(r->channels);free(r);
     return checked;
 }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* Volume ramps and depop (audio_mixer.c voice_ramp_mix): a loud constant voice whose volume drops from 1 to 0.25 between
+   two frames, then stops. Neither may step the output: each sample stays within the ramp's per-sample change of the one
+   before, and after the stop the output decays from the last sample instead of jumping to 0. TOTK_AUDIO_RAMP=0 must fail. */
+static int probe_ramp(void) {
+    AudrenParameter p = {48000, 240, 2, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, REV(11)};
+    AudioRenderer *r = renderer_new(&p); audio_mixer_open(r);
+    r->mixes[0] = (AudrenMixIn){.volume = 1, .sample_rate = 48000, .buffer_count = 2, .in_use = 1, .mix_id = 0, .dest_mix_id = 0x7fffffff, .dest_splitter_id = 0xffffffffu};
+    r->sinks[0] = (AudrenSinkIn){.type = SINK_DEVICE, .in_use = 1, .input_count = 2, .inputs = {0, 1}};
+    static int16_t dc[480]; for (int i = 0; i < 480; i++) dc[i] = 26214;   /* 0.8 of full scale */
+    AudrenVoiceIn v = {.id = 0, .is_new = 1, .in_use = 1, .play_state = PLAY_STARTED, .sample_format = FMT_PCM16, .sample_rate = 48000, .channel_count = 1,
+                       .pitch = 1, .volume = 1, .mix_id = 0, .splitter_id = 0xffffffffu, .channel_ids = {0}};
+    v.wave_buffers[0] = (AudrenWaveBuffer){.address = (uint64_t)(uintptr_t)dc, .size = sizeof dc, .end = 480, .loop = 1, .loop_count = -1};
+    r->channels[0].mix[0] = r->channels[0].mix[1] = 1; update_voice(r, &v);
+    const double frame = 240.0 / 48000; float lr[480], prev = 0; int checked = 0;
+    for (int f = 0; f < 6; f++) {
+        if (f == 2) { v.is_new = 0; v.wave_buffers[0].sent = 1; v.volume = 0.25f; update_voice(r, &v); }   /* the music ducks under a menu */
+        if (f == 4) { v.play_state = PLAY_STOPPED; update_voice(r, &v); }                                   /* and stops */
+        audio_voices_prepare(r); audio_mixer_render(r, frame); advance_voice(r, &r->voices[0], frame); audio_mixer_read(r, lr, 240);
+        for (int k = 0; k < 240; k++) {
+            float d = fabsf(lr[2 * k] - prev);
+            if (f > 0 && d > 0.04f) { fprintf(stderr, "ramp frame %d sample %d: %f after %f (step %f)\n", f, k, lr[2 * k], prev, d); runtime_fail("audio probe: volume step or stop is not smoothed"); }
+            prev = lr[2 * k]; checked++;
+        }
+        if (f == 1 && !near(lr[478], 0.8f)) runtime_fail("audio probe: steady volume before the ramp");
+        if (f == 3 && !near(lr[478], 0.2f)) runtime_fail("audio probe: volume after the ramp");
+    }
+    if (fabsf(prev) > 1e-3f) runtime_fail("audio probe: depop does not decay to silence");
+    audio_mixer_close(r); free(r->voices); free(r->pools); free(r->mixes); free(r->sinks); free(r->effects); free(r->channels); free(r);
+    return checked + 3;
+}
+/* Edge cases of the depop on a loud constant voice (0.8): the voice is stopped and then released, or reused by a new voice (stopped, or started at once, at the same level or silent), before the next frame, or its
+   channel is muted for a frame and the voice is then paused. Each must fade from the last sample (no step above 0.04), and a muted
+   voice that pauses must add nothing (its last added sample was 0). TOTK_AUDIO_RAMP=0 must fail. */
+enum { EDGE_RELEASE, EDGE_REUSE, EDGE_MUTE_PAUSE, EDGE_REUSE_STARTED, EDGE_REUSE_SILENT, EDGE_REUSE_TWICE };
+static int probe_ramp_edge(int kind) {
+    AudrenParameter p = {48000, 240, 2, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, REV(11)};
+    AudioRenderer *r = renderer_new(&p); audio_mixer_open(r);
+    r->mixes[0] = (AudrenMixIn){.volume = 1, .sample_rate = 48000, .buffer_count = 2, .in_use = 1, .mix_id = 0, .dest_mix_id = 0x7fffffff, .dest_splitter_id = 0xffffffffu};
+    r->sinks[0] = (AudrenSinkIn){.type = SINK_DEVICE, .in_use = 1, .input_count = 2, .inputs = {0, 1}};
+    static int16_t dc[480]; for (int i = 0; i < 480; i++) dc[i] = 26214;
+    AudrenVoiceIn v = {.id = 0, .is_new = 1, .in_use = 1, .play_state = PLAY_STARTED, .sample_format = FMT_PCM16, .sample_rate = 48000, .channel_count = 1,
+                       .pitch = 1, .volume = 1, .mix_id = 0, .splitter_id = 0xffffffffu, .channel_ids = {0}};
+    v.wave_buffers[0] = (AudrenWaveBuffer){.address = (uint64_t)(uintptr_t)dc, .size = sizeof dc, .end = 480, .loop = 1, .loop_count = -1};
+    r->channels[0].mix[0] = r->channels[0].mix[1] = 1; update_voice(r, &v);
+    const double frame = 240.0 / 48000; float lr[480], prev = 0; int checked = 0;
+    for (int f = 0; f < 6; f++) {
+        if (f == 2) {
+            v.is_new = 0; v.wave_buffers[0].sent = 1;
+            if (kind == EDGE_RELEASE) { v.play_state = PLAY_STOPPED; update_voice(r, &v); v.in_use = 0; update_voice(r, &v); }   /* stop, then free it before the next render */
+            if (kind == EDGE_REUSE) { v.play_state = PLAY_STOPPED; update_voice(r, &v); v.is_new = 1; v.wave_buffers[0].sent = 0; update_voice(r, &v); }   /* and the id goes to a new, stopped voice */
+            if (kind == EDGE_REUSE_STARTED) { v.play_state = PLAY_STOPPED; update_voice(r, &v); v.is_new = 1; v.wave_buffers[0].sent = 0; v.play_state = PLAY_STARTED; update_voice(r, &v); }   /* and a new voice at the same level starts at once */
+            if (kind == EDGE_REUSE_SILENT) { v.play_state = PLAY_STOPPED; update_voice(r, &v); v.is_new = 1; v.wave_buffers[0].sent = 0; v.play_state = PLAY_STARTED; v.volume = 0; update_voice(r, &v); }   /* and a silent new voice starts at once */
+            if (kind == EDGE_REUSE_TWICE) {   /* a replacement starts, is freed and the slot is reused again, all before one frame */
+                v.play_state = PLAY_STOPPED; update_voice(r, &v); v.is_new = 1; v.wave_buffers[0].sent = 0; v.play_state = PLAY_STARTED; update_voice(r, &v);
+                v.in_use = 0; update_voice(r, &v); v.in_use = 1; update_voice(r, &v);
+            }
+            if (kind == EDGE_MUTE_PAUSE) r->channels[0].mix[0] = r->channels[0].mix[1] = 0;   /* the channel is muted: its volume ramps from 1 to 0 */
+        }
+        if (f == 4 && kind == EDGE_MUTE_PAUSE) { v.play_state = PLAY_PAUSED; update_voice(r, &v); }
+        audio_voices_prepare(r); audio_mixer_render(r, frame); advance_voice(r, &r->voices[0], frame); audio_mixer_read(r, lr, 240);
+        for (int k = 0; k < 240; k++) {
+            float d = fabsf(lr[2 * k] - prev);
+            if (f > 0 && d > 0.04f) { fprintf(stderr, "ramp edge %d frame %d sample %d: %f after %f (step %f)\n", kind, f, k, lr[2 * k], prev, d); runtime_fail("audio probe: volume step or stop is not smoothed"); }
+            if (kind == EDGE_MUTE_PAUSE && f >= 3 && fabsf(lr[2 * k]) > 1e-6f) { fprintf(stderr, "ramp edge %d frame %d sample %d: %f from a muted voice\n", kind, f, k, lr[2 * k]); runtime_fail("audio probe: a muted voice that pauses must stay silent"); }
+            prev = lr[2 * k]; checked++;
+        }
+    }
+    if (fabsf(prev - (kind == EDGE_REUSE_STARTED || kind == EDGE_REUSE_TWICE ? 0.8f : 0.0f)) > 1e-3f) runtime_fail("audio probe: depop does not decay to silence, or the new voice is not at its level");
+    audio_mixer_close(r); free(r->voices); free(r->pools); free(r->mixes); free(r->sinks); free(r->effects); free(r->channels); free(r);
+    return checked + 1;
+}
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
 #else
 #if defined(GAME_DREAD)
@@ -811,7 +1050,12 @@ static int probe_ramp_edge(int kind) {
 #endif
 #endif
 #endif
+#endif
 void runtime_audio_probe(void) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    setenv("TOTK_AUDIO_OFF", "1", 1);
+    const int neg = getenv("TOTK_PROBE_NEGATIVE") != NULL;
+#else
 #if defined(GAME_PSV)
     setenv("PSV_AUDIO_OFF", "1", 1);
     const int neg = getenv("PSV_PROBE_NEGATIVE") != NULL;
@@ -825,8 +1069,14 @@ void runtime_audio_probe(void) {
     setenv("TOTK_AUDIO_OFF", "1", 1);
     const int neg = getenv("TOTK_PROBE_NEGATIVE") != NULL;
 #endif
+#endif
     AudrenParameter p = {48000, 240, 8, 1, 4, 1, 2, 0, 0, 0, 0, 0, 1, 2, 0, REV(11)};
     AudioRenderer *r = renderer_new(&p); audio_mixer_open(r);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    int checked = probe_rev15();
+    checked += probe_ramp();
+    for (int kind = EDGE_RELEASE; kind <= EDGE_REUSE_TWICE; kind++) checked += probe_ramp_edge(kind);
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU)
     int checked = probe_rev15();
 #elif defined(GAME_TMNT)
@@ -840,6 +1090,7 @@ void runtime_audio_probe(void) {
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     checked += probe_ramp();
     for (int kind = EDGE_RELEASE; kind <= EDGE_REUSE_TWICE; kind++) checked += probe_ramp_edge(kind);
+#endif
 #endif
 #endif
 #endif
@@ -906,10 +1157,14 @@ void runtime_audio_probe(void) {
         if (block == 2) memset(history[0], 0, sizeof history[0]);
         if (block == 4) { v.is_new = 1; v.wave_buffers[0].sent = 0; cursor = 0; memset(history, 0, sizeof history); }
         memcpy(v.biquads, filters, sizeof filters);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        if (getenv("TOTK_AUDIO_BIQUAD_NEGATIVE")) v.biquads[0].enable = v.biquads[1].enable = 0;
+#else
 #if defined(GAME_PSV)
         if (getenv("PSV_AUDIO_BIQUAD_NEGATIVE")) v.biquads[0].enable = v.biquads[1].enable = 0;
 #else
         if (getenv("TOTK_AUDIO_BIQUAD_NEGATIVE")) v.biquads[0].enable = v.biquads[1].enable = 0;
+#endif
 #endif
         update_voice(r, &v);
         audio_voices_prepare(r); audio_mixer_render(r, frame); advance_voice(r, &r->voices[0], frame); audio_mixer_read(r, lr, 240);
@@ -941,10 +1196,14 @@ void runtime_audio_probe(void) {
     memcpy(r->effects[0].specific,&rp,sizeof rp); rp.output[0]=0;rp.output[1]=1;rp.dry_gain=.5f;memcpy(r->effects[1].specific,&rp,sizeof rp);
     for(int block=0;block<2;block++) {
         update_voice(r,&v); r->effects[0].enabled=block==0;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        if(getenv("TOTK_AUDIO_REVERB_NEGATIVE"))r->effects[0].order=-1;
+#else
 #if defined(GAME_PSV)
         if(getenv("PSV_AUDIO_REVERB_NEGATIVE"))r->effects[0].order=-1;
 #else
         if(getenv("TOTK_AUDIO_REVERB_NEGATIVE"))r->effects[0].order=-1;
+#endif
 #endif
         audio_mixer_update_effects(r);audio_voices_prepare(r);audio_mixer_render(r,frame);audio_mixer_read(r,lr,240);
         float gain=block==0?.0625f:.25f;
@@ -991,10 +1250,14 @@ void runtime_audio_probe(void) {
         if(!near(lr[2*k+c],expected))runtime_fail("audio probe: limiter delay/threshold");checked++;}
     float statistics[12];audio_mixer_effect_result(r,0,statistics,sizeof statistics);
     if(!near(statistics[0],.75f*32768.f/32767.f)||!near(statistics[6],.5f/(.75f*32768.f/32767.f)))runtime_fail("audio probe: limiter statistics");checked+=2;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    const char *fixture=getenv("TOTK_LIMITER_REFERENCE");
+#else
 #if defined(GAME_PSV)
     const char *fixture=getenv("PSV_LIMITER_REFERENCE");
 #else
     const char *fixture=getenv("TOTK_LIMITER_REFERENCE");
+#endif
 #endif
     if(fixture){FILE *f=fopen(fixture,"rb");if(!f)runtime_fail("limiter reference fixture");lp.attack=.2f;lp.release=.02f;lp.threshold=.5f;lp.input_gain=1.3f;lp.output_gain=.8f;
         for(int block=0;block<150;block++){
@@ -1005,10 +1268,14 @@ void runtime_audio_probe(void) {
             v.is_new=1;v.wave_buffers[0].sent=0;update_voice(r,&v);audio_mixer_update_effects(r);audio_voices_prepare(r);audio_mixer_render(r,frame);audio_mixer_read(r,lr,240);
             audio_mixer_effect_result(r,0,statistics,sizeof statistics);
             for(int k=0;k<492;k++){float want;need(fread(&want,4,1,f)==1,"limiter reference length");float got=k<480?lr[k]:statistics[k-480];
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+                if(getenv("TOTK_LIMITER_NEGATIVE") && k<480)got=limiter_input[k];
+#else
 #if defined(GAME_PSV)
                 if(getenv("PSV_LIMITER_NEGATIVE") && k<480)got=limiter_input[k];
 #else
                 if(getenv("TOTK_LIMITER_NEGATIVE") && k<480)got=limiter_input[k];
+#endif
 #endif
                 if(!isfinite(got)||fabsf(got-want)>2e-5f){fprintf(stderr,"limiter block %d index %d got %.9g want %.9g\n",block,k,got,want);runtime_fail("limiter independent reference");}checked++;
             }
@@ -1059,6 +1326,27 @@ void runtime_audio_probe(void) {
         }
         checked += 3;
         x.flush_wave_buffer_count = 0; x.in_use = 0; update_voice(r, &x);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        /* 8. End of stream with another buffer queued: the voice goes on into it within the same frame, with the played
+           count restarted (Super Mario Odyssey's music marks every stream buffer as an end; stopping the frame there
+           left 64 silent samples every 0.3 s). */
+        x.in_use = 1; x.is_new = 1; x.wave_buffer_index = 0;
+        x.wave_buffers[0] = (AudrenWaveBuffer){.address = (uint64_t)(uintptr_t)a7, .size = sizeof a7, .end = 100, .end_of_stream = 1};
+        x.wave_buffers[1] = (AudrenWaveBuffer){.address = (uint64_t)(uintptr_t)b7, .size = sizeof b7, .end = 480, .end_of_stream = 1};
+        x.wave_buffers[2] = (AudrenWaveBuffer){.sent = 1}; x.wave_buffers[3] = (AudrenWaveBuffer){.sent = 1};
+        update_voice(r, &x); audio_voices_prepare(r); audio_mixer_render(r, frame); advance_voice(r, sv7, frame);
+        if (sv7->consumed != 1 || sv7->index != 1 || sv7->offset != 140 || sv7->played != 140) {
+            fprintf(stderr, "end of stream: consumed %u index %u offset %llu played %llu, want 1 1 140 140\n", sv7->consumed, sv7->index, (unsigned long long)sv7->offset, (unsigned long long)sv7->played);
+            runtime_fail("audio probe: end of stream stopped the frame");
+        }
+        checked += 4;
+        x.is_new = 0; x.wave_buffers[0].sent = x.wave_buffers[1].sent = 1; update_voice(r, &x);
+        audio_voices_prepare(r); audio_mixer_render(r, frame); advance_voice(r, sv7, frame);
+        if (sv7->consumed != 1 || sv7->index != 1 || sv7->offset != 380 || sv7->played != 380)
+            runtime_fail("audio probe: voice did not go on after an end-of-stream boundary");
+        checked += 4;
+        x.in_use = 0; update_voice(r, &x);
+#else
 #if defined(GAME_PLA) || defined(GAME_PSV)
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
     }
@@ -1142,10 +1430,15 @@ void runtime_audio_probe(void) {
 #endif
 #endif
 #endif
+#endif
     }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    printf("{\"status\":\"pass\",\"probe\":\"probe-audio\",\"checked\":%d,\"scope\":\"REV15 wire parsing, native float voice/splitter biquads and consecutive request state; PCM16 channel mix, pitch interpolation, DSP-ADPCM decode, splitter to submix to final mix, device sink, stereo cascaded biquads, ordered submix reverb, auxiliary ring exchange, output limiter, bypass, frame continuity and reset\"}\n", checked);
+#else
 #if defined(GAME_TMNT)
     printf("{\"status\":\"pass\",\"probe\":\"probe-audio\",\"checked\":%d,\"scope\":\"REV8 unused voice and positional channel records; REV15 wire parsing, native float voice/splitter biquads and consecutive request state; PCM16 channel mix, pitch interpolation, DSP-ADPCM decode, splitter to submix to final mix, device sink, stereo cascaded biquads, ordered submix reverb, auxiliary ring exchange, output limiter, bypass, frame continuity and reset\"}\n", checked);
 #else
     printf("{\"status\":\"pass\",\"probe\":\"probe-audio\",\"checked\":%d,\"scope\":\"REV15 wire parsing, native float voice/splitter biquads and consecutive request state; PCM16 channel mix, pitch interpolation, DSP-ADPCM decode, splitter to submix to final mix, device sink, stereo cascaded biquads, ordered submix reverb, auxiliary ring exchange, output limiter, bypass, frame continuity and reset\"}\n", checked);
+#endif
 #endif
 }

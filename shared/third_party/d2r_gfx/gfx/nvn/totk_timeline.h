@@ -18,6 +18,11 @@ enum {
     TL_FINISH_IN, TL_FINISH_OUT,    /* nvnQueueFinish */
     TL_FENCE,                       /* fence value of commit a: b */
     TL_RS_JOIN,                     /* the replay thread waited a ns for the encode stage (b = join count) */
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    TL_PASS_BEGIN, TL_PASS_END,     /* a render pass opened / ended on the replay thread: a = pass serial, b = draws in it (end) */
+    TL_MARGIN,                      /* (task 0n) a present committed on the display link: a = microseconds before its target
+                                       refresh (the margin), b = microseconds from the game's enqueue to that refresh (0 if unknown) */
+#else
 #if defined(GAME_SSBU) || defined(GAME_TMNT)
     TL_PASS_BEGIN, TL_PASS_END,     /* a render pass opened / ended on the replay thread: a = pass serial, b = draws in it (end) */
 #else
@@ -38,6 +43,7 @@ enum {
     TL_PASS_BEGIN, TL_PASS_END,     /* a render pass opened / ended on the replay thread: a = pass serial, b = draws in it (end) */
     TL_MARGIN,                      /* (task 0n) a present committed on the display link: a = microseconds before its target
                                        refresh (the margin), b = microseconds from the game's enqueue to that refresh (0 if unknown) */
+#endif
 #endif
 #endif
 #endif
