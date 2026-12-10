@@ -123,8 +123,11 @@ class ZeldaLine(unittest.TestCase):
 
     def test_runtime_links_the_shared_files_odyssey_links(self):
         ody = ROOT / 'games/odyssey/runtime'
+        # fs_host.c: Odyssey's became a link on 2026-12-10 (byte-identical in several games, tests/test_no_copied_code.py);
+        # Mario Kart 8 Deluxe's is its own version (device save data, read-only add-on / system folders), to be merged
+        # into the shared one behind GAME_MK8DX (unification step 2)
         for f in ody.iterdir():
-            if f.is_symlink() and 'shared/runtime' in str(f.readlink()) and f.name != 'threads.c':
+            if f.is_symlink() and 'shared/runtime' in str(f.readlink()) and f.name not in ('threads.c', 'fs_host.c'):
                 mine = HERE / 'runtime' / f.name
                 self.assertTrue(mine.is_symlink() and mine.resolve() == f.resolve(), f.name)
         self.assertEqual((HERE / 'runtime/offline_host.c').resolve(), (ROOT / 'shared/runtime/offline_host.c').resolve())
