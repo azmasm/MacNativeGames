@@ -16,7 +16,20 @@ SHARED_MACROS = {'GAME_BOTW', 'GAME_TOTK', 'GAME_NS2'}   # games/totk's family: 
 CLANG = re.compile(r'(xcrun clang|\$\(CLANG\))(?!\+\+)(?=\s)')
 
 
+# games/totk's family: one runtime built per game by its own Makefile settings (GAME_BOTW / GAME_TOTK / GAME_NS2 ...);
+# each gets its GAME_DEFINE when it joins the shared files (unification step 3)
+NOT_YET = {'totk', 'oot', 'fefw'}
+
+
 def identity(game):
+    """The -D flags of the game's Makefile GAME_DEFINE as one string ('-DGAME_X=1' or several), None without one."""
+    mk = game / 'Makefile'
+    m = re.search(r'^GAME_DEFINE := ([^#\n]*?)\s*(#|$)', mk.read_text(), re.M) if mk.is_file() else None
+    return m.group(1) if m else None
+
+
+def version_macro(game):
+    """The one GAME_<X> the game's runtime/game_version.h defines that is not games/totk's family, if any."""
     gv = game / 'runtime/game_version.h'
     if not gv.is_file():
         return None
@@ -62,18 +75,30 @@ def games_with_identity():
 
 
 class GameDefine(unittest.TestCase):
+    def test_every_game_has_one(self):
+        for game in sorted(GAMES.iterdir()):
+            if not (game / 'Makefile').is_file() or game.name in NOT_YET:
+                continue
+            with self.subTest(game=game.name):
+                defines = identity(game)
+                self.assertTrue(defines, f'{game.name}/Makefile: add GAME_DEFINE := -DGAME_<X>=1 as its first assignment')
+                self.assertRegex(defines, r'^-DGAME_[A-Z0-9_]+=1( -DGAME_[A-Z0-9_]+=1)*$')
+                macro = version_macro(game)
+                if macro:
+                    self.assertIn(f'-D{macro}=1', defines, f'{game.name}: game_version.h defines {macro}')
+        for name in NOT_YET:
+            self.assertIsNone(identity(GAMES / name), f'{name} has its GAME_DEFINE now: take it off NOT_YET')
+
     def test_every_compile_carries_the_identity_macro(self):
         games = games_with_identity()
-        self.assertGreaterEqual(len(games), 18)
-        for game, macro in games:
+        self.assertGreaterEqual(len(games), 25)
+        for game, defines in games:
             text = (game / 'Makefile').read_text()
             with self.subTest(game=game.name):
-                self.assertIn(f'GAME_DEFINE := -D{macro}=1', text,
-                              f'{game.name}/Makefile: add GAME_DEFINE := -D{macro}=1 as its first assignment')
                 found = compiles(text)
                 self.assertTrue(found, f'{game.name}/Makefile: no clang command found')
                 for rec, expanded in found:
-                    self.assertIn(f'-D{macro}=1', expanded,
+                    self.assertIn(defines, expanded,
                                   f'{game.name}/Makefile: this compile lacks $(GAME_DEFINE): {rec.strip()[:120]}')
 
     def test_ios_ports_define_the_same_macro(self):
@@ -83,8 +108,8 @@ class GameDefine(unittest.TestCase):
                 for _name, define in re.findall(r"game='([a-z0-9]+)', define='(GAME_[A-Z0-9_]+)'", script.read_text()):
                     seen += 1
                     with self.subTest(game=game.name):
-                        self.assertEqual(define, macro, f'{script.relative_to(ROOT)}: iOS defines {define}, '
-                                                        f'the Mac {macro}')
+                        self.assertIn(f'-D{define}=1', macro.split(), f'{script.relative_to(ROOT)}: iOS defines '
+                                                                      f'{define}, the Mac {macro}')
         self.assertGreaterEqual(seen, 5)
 
     def test_the_rule_catches_a_compile_without_it(self):

@@ -25,13 +25,16 @@ def game_define(game):
 
 @functools.lru_cache(maxsize=None)
 def identity_macros():
-    """Every game's identity macro: the one GAME_<X> its game_version.h defines that is not games/totk's family."""
+    """Every game's identity macro: the ones its Makefile's GAME_DEFINE passes, and the one GAME_<X> a game_version.h
+    defines that is not games/totk's family."""
     found = set()
     for gv in GAMES.glob('*/runtime/game_version.h'):
         own = set(re.findall(r'^#define (GAME_[A-Z0-9_]+) 1\b', gv.read_text(), re.M)) - FAMILY
         if len(own) == 1:
             found |= own
-    return frozenset(found)
+    for mk in GAMES.glob('*/Makefile'):
+        found |= {f[2:].split('=')[0] for f in game_define(mk.parent.name) if f.startswith('-D')}
+    return frozenset(found - FAMILY)
 
 
 def game_view(game, path):
