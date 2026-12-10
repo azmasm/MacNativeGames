@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
-from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
+from game_build import game_define, game_text  # noqa: E402  the game's own macros and view of a file (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 NVN = GAME / "third_party/d2r_gfx/gfx/nvn"
@@ -25,7 +25,7 @@ class FrameInterpolation(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_camera_callback_projection_cut_and_fixed_clock(self):
-        source = (NVN / "nvn_mtl.m").read_text()
+        source = game_text(NVN / "nvn_mtl.m")
         a = source.index("static void mfx_take_camera(void) {")
         b = source.index("\nstatic void draw_inner(", a)
         probe = (GAME / "tests/frame_interpolation/camera.c").read_text()
