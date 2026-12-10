@@ -10,8 +10,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(GAME_PSV)
+#include "include/psv_ui_lang.h"
+#else
 #include "include/totk_ui_lang.h"
+#endif
 
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_XC3)
+enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85 (shared fps_overlay.c, 2026-12-05)
+#elif defined(GAME_PSV) || defined(GAME_TMNT)
+enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 80 };
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85 (shared fps_overlay.c, 2026-12-05)
 #else
@@ -19,6 +28,7 @@ enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * 
 enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85 (shared fps_overlay.c, 2026-12-05)
 #else
 enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85
+#endif
 #endif
 #endif
 static const uint8_t TEXT_BGRA[4] = {120, 255, 80, 255}, BOX_BGRA[4] = {12, 12, 12, 255}, HIGHLIGHT_BGRA[4] = {40, 230, 255, 255};   // green / dark / yellow
@@ -45,6 +55,50 @@ static const Glyph FONT[] = {
     {' ', {0, 0, 0, 0, 0, 0, 0}},
 };
 
+#if defined(GAME_OT0) || defined(GAME_PSV)
+static _Atomic int g_hints_visible = 1;
+int fps_overlay_hints_enabled(void) { return atomic_load_explicit(&g_hints_visible, memory_order_relaxed); }
+int fps_overlay_toggle_hints(void) { return !atomic_fetch_xor_explicit(&g_hints_visible, 1, memory_order_relaxed); }
+#elif defined(GAME_XC3)
+/* The settings panel's overlay choice (key 1 opens it, runtime/frontend.m): all, minimal (FPS only) or off. */
+static _Atomic int g_hud_mode = HUD_MODE_ALL;
+int fps_overlay_hud_mode(void) { return atomic_load_explicit(&g_hud_mode, memory_order_relaxed); }
+int fps_overlay_hints_enabled(void) { return fps_overlay_hud_mode() != HUD_MODE_OFF; }
+int fps_overlay_full_hud(void) { return fps_overlay_hud_mode() == HUD_MODE_ALL; }
+void fps_overlay_set_hud_mode(int mode) {
+    if (mode == HUD_MODE_OFF || mode == HUD_MODE_ALL || mode == HUD_MODE_MINIMAL)
+        atomic_store_explicit(&g_hud_mode, mode, memory_order_relaxed);
+}
+#elif defined(GAME_PLA)
+static _Atomic int g_hints_visible = 1;
+static _Atomic int g_hud_mode = HUD_MODE_ALL;   /* the last mode chosen (the shared app's TOTK_HUD_MODE, advanced_view.m) */
+static pthread_once_t g_hud_once = PTHREAD_ONCE_INIT;
+static void hud_mode_from_env(void) {   /* TOTK_HUD_MODE=<HUD_MODE_*>: the iPhone / iPad's choice at start */
+    const char *e = getenv("TOTK_HUD_MODE"); char *end;
+    if (e && *e) { long v = strtol(e, &end, 10); if (!*end && v >= HUD_MODE_OFF && v <= HUD_MODE_BARE) {
+        atomic_store(&g_hud_mode, (int)v); atomic_store(&g_hints_visible, v != HUD_MODE_OFF); } }
+}
+int fps_overlay_hints_enabled(void) { pthread_once(&g_hud_once, hud_mode_from_env); return atomic_load_explicit(&g_hints_visible, memory_order_relaxed); }
+int fps_overlay_toggle_hints(void) { pthread_once(&g_hud_once, hud_mode_from_env); return !atomic_fetch_xor_explicit(&g_hints_visible, 1, memory_order_relaxed); }
+int fps_overlay_hud_mode(void) { return fps_overlay_hints_enabled() ? atomic_load(&g_hud_mode) == HUD_MODE_OFF ? HUD_MODE_ALL : atomic_load(&g_hud_mode) : HUD_MODE_OFF; }
+void fps_overlay_set_hud_mode(int mode) {
+    pthread_once(&g_hud_once, hud_mode_from_env);   // a choice made now is not overwritten by the start's
+    if (mode < HUD_MODE_OFF || mode > HUD_MODE_BARE) return;
+    atomic_store(&g_hud_mode, mode); atomic_store(&g_hints_visible, mode != HUD_MODE_OFF);
+}
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+/* Key 1 cycles all -> minimal (FPS only) -> off -> all. */
+static _Atomic int g_hud_mode = HUD_MODE_ALL;
+int fps_overlay_hud_mode(void) { return atomic_load_explicit(&g_hud_mode, memory_order_relaxed); }
+int fps_overlay_hints_enabled(void) { return fps_overlay_hud_mode() != HUD_MODE_OFF; }
+int fps_overlay_full_hud(void) { return fps_overlay_hud_mode() == HUD_MODE_ALL; }
+int fps_overlay_toggle_hints(void) {
+    int mode = atomic_load_explicit(&g_hud_mode, memory_order_relaxed), next;
+    do next = mode == HUD_MODE_ALL ? HUD_MODE_MINIMAL : mode == HUD_MODE_MINIMAL ? HUD_MODE_OFF : HUD_MODE_ALL;
+    while (!atomic_compare_exchange_weak_explicit(&g_hud_mode, &mode, next, memory_order_relaxed, memory_order_relaxed));
+    return next;
+}
+#else
 #if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 static _Atomic int g_hints_visible = 1;
 int fps_overlay_hints_enabled(void) { return atomic_load_explicit(&g_hints_visible, memory_order_relaxed); }
@@ -104,15 +158,23 @@ int hud_line_shown(int line) {
 #endif
 }
 #endif
+#endif
 
 int fps_overlay_enabled(void) {
     static int on = -1;
+#if defined(GAME_PSV)
+    if (on < 0) { const char *e = getenv("PSV_FPS_OVERLAY"); on = !(e && !strcmp(e, "0")); }
+#else
     if (on < 0) { const char *e = getenv("TOTK_FPS_OVERLAY"); on = !(e && !strcmp(e, "0")); }
+#endif
     return on;
 }
 
 int fps_overlay_scale(double view_h) {
     int s = (int)lround(view_h * 0.03 / BOX_ROWS);
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+    return s < 1 ? 1 : s > FPS_OVERLAY_MAX_SCALE ? FPS_OVERLAY_MAX_SCALE : s;
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
     return s < 1 ? 1 : s > FPS_OVERLAY_MAX_SCALE ? FPS_OVERLAY_MAX_SCALE : s;
 #else
@@ -122,6 +184,7 @@ int fps_overlay_scale(double view_h) {
     if (s < 1) s = 1;
     if (fps_overlay_hud_mode() == HUD_MODE_BARE) s *= HUD_BARE_SCALE;   // its one line; the raster lowers it to what the texture holds
     return s > FPS_OVERLAY_MAX_SCALE ? FPS_OVERLAY_MAX_SCALE : s;
+#endif
 #endif
 #endif
 }
@@ -219,6 +282,11 @@ void fps_overlay_raster_line(const char *text, int highlight, int scale, uint8_t
 }
 
 void fps_overlay_text(const fps_overlay_info *info, char *text, size_t n) {
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
+    char fps[8], ss[12];
+#elif defined(GAME_XC3)
+    char fps[8], ss[12];   // ss: the output resolution, then the internal one in brackets
+#else
 #if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
     char fps[8], ss[12];
 #elif defined(GAME_ALC)
@@ -230,15 +298,24 @@ void fps_overlay_text(const fps_overlay_info *info, char *text, size_t n) {
     char fps[8], ss[12];   // ss: the output resolution, then the internal one in brackets
 #endif
 #endif
+#endif
     if (info->fps < 0) snprintf(fps, sizeof fps, "--");
     else snprintf(fps, sizeof fps, "%d", info->fps > 999 ? 999 : info->fps);
     size_text(ss, sizeof ss, info->screen_w, info->screen_h);
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT)
+#elif defined(GAME_XC3)
+    char sc[16] = "";
+    if (info->scene_w > 0 && info->scene_h > 0) snprintf(sc, sizeof sc, " (%dx%d)", info->scene_w > 9999 ? 9999 : info->scene_w, info->scene_h > 9999 ? 9999 : info->scene_h);
+#else
 #if defined(GAME_ALC)
     char sc[16] = "";
     if (info->scene_w > 0 && info->scene_h > 0) snprintf(sc, sizeof sc, " (%dx%d)", info->scene_w > 9999 ? 9999 : info->scene_w, info->scene_h > 9999 ? 9999 : info->scene_h);
 #endif
+#endif
     char gen[8] = "";
     if (info->gen > 0 && info->fps >= 0) snprintf(gen, sizeof gen, "+%d", info->gen > 999 ? 999 : info->gen);   // interpolated frames a second (key 2)
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
@@ -251,8 +328,29 @@ void fps_overlay_text(const fps_overlay_info *info, char *text, size_t n) {
     if (info->scene_w > 0 && info->scene_h > 0) snprintf(sc, sizeof sc, " (%dx%d)", info->scene_w > 9999 ? 9999 : info->scene_w, info->scene_h > 9999 ? 9999 : info->scene_h);
 #endif
 #endif
+#endif
     // MetalFX did the upscale in the last frames (key 3 selects the manual MetalFX mode); 2K: true 2K output.
     // The whole line in the system font, so switching MetalFX does not switch the font.
+#if defined(GAME_OT0)
+    static int render = -1; if (render < 0) { const char *e = getenv("BY3_HUD_RENDER"); render = e && !strcmp(e, "1"); }
+    char rs[16] = "";
+    if (render && info->render_w > 0) { size_text(rs, sizeof rs - 3, info->render_w, info->render_h); strcat(rs, " > "); }
+    snprintf(text, n, "FPS %s%s  %s%s%s%s", fps, gen, rs, ss, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big ? "  2K" : "");
+#elif defined(GAME_XC3)
+    snprintf(text, n, "FPS %s%s  %s%s%s%s", fps, gen, ss, sc, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big ? "  2K" : "");
+#elif defined(GAME_PSV)
+    static int render = -1; if (render < 0) { const char *e = getenv("BY3_HUD_RENDER"); render = e && !strcmp(e, "1"); }
+    char rs[16] = "";
+    if (render && info->render_w > 0) { size_text(rs, sizeof rs - 3, info->render_w, info->render_h); strcat(rs, " > "); }
+    snprintf(text, n, "FPS %s%s  %s%s%s%s", fps, gen, rs, ss, info->mfx ? PSV_UI("  MetalFX已开启", "  MetalFX on") : "", info->big ? "  2K" : "");
+#elif defined(GAME_PLA)
+    static int render = -1; if (render < 0) { const char *e = getenv("PLA_HUD_RENDER"); render = e && !strcmp(e, "1"); }
+    char rs[16] = "";
+    if (render && info->render_w > 0) { size_text(rs, sizeof rs - 3, info->render_w, info->render_h); strcat(rs, " > "); }
+    snprintf(text, n, "FPS %s%s  %s%s%s%s", fps, gen, rs, ss, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big ? "  2K" : "");
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+    snprintf(text, n, "FPS %s%s  %s%s%s", fps, gen, ss, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big ? "  2K" : "");
+#else
 #if defined(GAME_BY3) || defined(GAME_XCX)
     static int render = -1; if (render < 0) { const char *e = getenv("BY3_HUD_RENDER"); render = e && !strcmp(e, "1"); }
     char rs[16] = "";
@@ -275,6 +373,7 @@ void fps_overlay_text(const fps_overlay_info *info, char *text, size_t n) {
     snprintf(text, n, "FPS %s%s  %s%s%s%s", fps, gen, ss, sc, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big == 3 ? "  5K" : info->big == 2 ? "  4K" : info->big ? "  2K" : "");
 #endif
 #endif
+#endif
 }
 
 void fps_overlay_raster(const fps_overlay_info *info, int scale, uint8_t *out, int *box_w, int *box_h) {
@@ -290,11 +389,18 @@ int hud_compact(void) {
 #else
     const int def = 1;
 #endif
+#if defined(GAME_PSV)
+    if (on < 0) { const char *e = getenv("PSV_HUD"); on = e ? strcmp(e, "corners") != 0 : def; }
+#else
     if (on < 0) { const char *e = getenv("TOTK_HUD"); on = e ? strcmp(e, "corners") != 0 : def; }
+#endif
     return on;
 }
 
 static pthread_mutex_t g_hud_mu = PTHREAD_MUTEX_INITIALIZER;
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+static char g_hud_text[HUD_LINES][128];
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 static char g_hud_text[HUD_LINES][128];
 #else
@@ -302,6 +408,7 @@ static char g_hud_text[HUD_LINES][128];
 static char g_hud_text[HUD_LINES][128];
 #else
 static char g_hud_text[HUD_LINES][HUD_TEXT_MAX];
+#endif
 #endif
 #endif
 static int g_hud_hl[HUD_LINES], g_hud_set[HUD_LINES];
@@ -322,6 +429,26 @@ int hud_snapshot(int line, char *out, size_t n, int *highlight) {
 
 int shader_overlay_enabled(void) {
     static int on = -1;
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    const int def = 0;   // the phone translates nothing (misses go to shader-requests/)
+#else
+    const int def = 1;
+#endif
+    if (on < 0) { const char *e = getenv("TOTK_SHADER_OVERLAY"); on = e ? strcmp(e, "0") != 0 : def; }
+#elif defined(GAME_XC3)
+    /* On by default on the iPhone too since it shows the render pipelines (user 2026-10-22: only the FPS was there when the
+       game was opened from the home screen); it was off there because the phone translates no shaders. */
+    const int def = 1;
+    if (on < 0) { const char *e = getenv("TOTK_SHADER_OVERLAY"); on = e ? strcmp(e, "0") != 0 : def; }
+#elif defined(GAME_PSV)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    const int def = 0;   // the phone translates nothing (misses go to shader-requests/)
+#else
+    const int def = 1;
+#endif
+    if (on < 0) { const char *e = getenv("PSV_SHADER_OVERLAY"); on = e ? strcmp(e, "0") != 0 : def; }
+#else
 #if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     const int def = 0;   // the phone translates nothing (misses go to shader-requests/)
@@ -346,6 +473,7 @@ int shader_overlay_enabled(void) {
 #endif
 #endif
     if (on < 0) { const char *e = getenv("TOTK_SHADER_OVERLAY"); on = e ? strcmp(e, "0") != 0 : def; }
+#endif
     return on;
 }
 
@@ -353,6 +481,37 @@ void shader_overlay_text(char *out, size_t n, uint64_t fresh, int64_t total, uin
     char t[16];
     (void)pipelines;   // user 2026-10-17: the pipeline count is not shown
     if (total < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%lld", (long long)(total > 999999 ? 999999 : total));
+#if defined(GAME_OT0) || defined(GAME_PLA)
+    snprintf(out, n, TOTK_UI("新着色器 %llu / 总计 %s", "New shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#elif defined(GAME_XC3)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    // The phone translates nothing: "fresh" is the shaders it was missing this run (their draws are skipped until the
+    // Mac fills them, ios/tools/fill_shaders.py).
+    snprintf(out, n, TOTK_UI("缺着色器 %llu / 总计 %s", "Missing shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#else
+    snprintf(out, n, TOTK_UI("新着色器 %llu / 总计 %s", "New shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#endif
+}
+/* The render pipeline line under the shaders (user 2026-10-22: "fps和着色器下面 现在显示渲染管线 信息，新/总计"): pipelines
+   this run built that this profile had never built (new to its warm list), and every render pipeline ready this run
+   (warm-up and play). */
+void pso_overlay_text(char *out, size_t n, uint64_t fresh, int64_t total) {
+    char t[16];
+    if (total < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%lld", (long long)(total > 999999 ? 999999 : total));
+    snprintf(out, n, TOTK_UI("新渲染管线 %llu / 总计 %s", "New render pipelines %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#elif defined(GAME_PSV)
+    snprintf(out, n, PSV_UI("新着色器 %llu / 总计 %s", "New shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+    snprintf(out, n, TOTK_UI("新着色器 %llu / 总计 %s", "New shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+}
+/* The render pipeline line under the shaders (user 2026-10-22: "fps和着色器下面 现在显示渲染管线 信息，新/总计"): pipelines
+   this run built that this profile had never built (new to its warm list), and every render pipeline ready this run
+   (warm-up and play). */
+void pso_overlay_text(char *out, size_t n, uint64_t fresh, int64_t total) {
+    char t[16];
+    if (total < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%lld", (long long)(total > 999999 ? 999999 : total));
+    snprintf(out, n, TOTK_UI("新渲染管线 %llu / 总计 %s", "New render pipelines %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#else
 #if defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
     snprintf(out, n, TOTK_UI("新着色器 %llu / 总计 %s", "New shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
 #elif defined(GAME_ALC)
@@ -472,6 +631,7 @@ void misc_overlay_text(char *out, size_t n, uint64_t unlisted, int64_t fill_fail
              count_word(a, sizeof a, (int64_t)unlisted), count_word(b, sizeof b, fill_failed));
 #endif
 #endif
+#endif
 }
 
 /* A count's rate, re-measured every half second (game presents; interpolated frames shown). stale_s > 0: a gap longer
@@ -492,11 +652,15 @@ void fps_overlay_note(uint64_t ticket, double now_s) { rate_note(&g_game, ticket
 int fps_overlay_value(void) { return atomic_load(&g_game.value); }
 void fps_overlay_note_gen(uint64_t n, double now_s) { rate_note(&g_gen, n, now_s); }
 int fps_overlay_gen_value(void) { return atomic_load(&g_gen.value); }
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD)
 
 #elif defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
 
+#endif
 #endif
 #endif

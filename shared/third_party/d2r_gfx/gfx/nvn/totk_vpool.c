@@ -3,6 +3,9 @@
 // (copy=FALSE), so CPU and GPU writes through either view hit the same physical pages.
 // Physical pools marked CPU_NO_ACCESS cannot be observed except through virtual mappings, so they get
 // 16 KiB-aligned host storage (game storage may be only 4/8 KiB aligned, which Darwin cannot remap).
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+// CPU-visible physical pools must alias the game storage itself and therefore must be 16 KiB aligned.
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 // CPU-visible physical pools must alias the game storage itself and therefore must be 16 KiB aligned.
 #else
@@ -13,6 +16,7 @@
 // but a virtual pool mapped whole onto one physical pool takes that pool's storage as its own (totk_vpool_track below).
 #endif
 #endif
+#endif
 #include "totk_vpool.h"
 #include "nvn_mtl.h"
 #include "nvn_dirty.h"
@@ -20,11 +24,14 @@
 #include <mach/mach.h>
 #include "mach_vm_compat.h"
 #include <pthread.h>
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
 #else
 #include <stdatomic.h>
+#endif
 #endif
 #endif
 #include <unistd.h>
@@ -36,6 +43,8 @@
 #define POOL_MAGIC MAGIC('P', 'O', 'O', 'L')
 
 static pthread_mutex_t g_map_mu = PTHREAD_MUTEX_INITIALIZER;
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
@@ -108,6 +117,7 @@ static void vt_forget(const pool_t *v) {
 }
 #endif
 #endif
+#endif
 
 static uint64_t host_page(void) { return (uint64_t)getpagesize(); }
 static uint64_t round_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
@@ -126,6 +136,11 @@ int totk_vpool_init(pool_t *o) {
     if (!o->size || o->size % TOTK_VPOOL_PAGE) { LOG("【红】vpool: pool size %#llx not a multiple of 64 KiB", o->size); return 0; }
     if (virt && o->mem) { LOG("【红】vpool: virtual pool given storage %p", (void *)o->mem); return 0; }
     if (phys && !o->mem) { LOG("【红】vpool: physical pool without storage"); return 0; }
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+    if (phys && !(o->flags & F_CPU_NO_ACCESS)) {
+        if ((uintptr_t)o->mem % host_page()) { LOG("【红】vpool: CPU-visible physical pool %p not %#llx aligned; cannot alias", (void *)o->mem, host_page()); return 0; }
+        return 1;   // aliases the game storage directly
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
     if (phys && !(o->flags & F_CPU_NO_ACCESS)) {
         if ((uintptr_t)o->mem % host_page()) { LOG("【红】vpool: CPU-visible physical pool %p not %#llx aligned; cannot alias", (void *)o->mem, host_page()); return 0; }
@@ -143,11 +158,14 @@ int totk_vpool_init(pool_t *o) {
         return 1;
 #endif
 #endif
+#endif
     }
     o->span = round_up(o->size, host_page());
     o->host = vm_fresh(o->span);
     if (!o->host) return 0;
     o->mem = o->host;
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
@@ -155,15 +173,19 @@ int totk_vpool_init(pool_t *o) {
     if (say) LOG("vpool: %s pool %p size %#llx flags %#x (host storage)", phys ? "physical" : "virtual", (void *)o->mem, (unsigned long long)o->size, o->flags);
 #endif
 #endif
+#endif
     return 1;
 }
 
 int totk_vpool_fini(pool_t *o) {
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
 #else
     if (o->flags & F_VIRTUAL) vt_forget(o);
+#endif
 #endif
 #endif
     if (!o->host) return 0;
@@ -172,11 +194,14 @@ int totk_vpool_fini(pool_t *o) {
     return 1;
 }
 
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
 #else
 static void vmap_note(uintptr_t va, uint64_t size, uintptr_t cpu);
+#endif
 #endif
 #endif
 static int check_request(const pool_t *v, const totk_mapping_request *r, int i) {
@@ -189,6 +214,8 @@ static int check_request(const pool_t *v, const totk_mapping_request *r, int i) 
     if (p->magic != POOL_MAGIC || !(p->flags & F_PHYSICAL)) { LOG("【红】vpool: request %d source %p is not a physical pool", i, (const void *)p); return 0; }
     uint64_t pend = (uint64_t)r->physical_offset + r->size;
     if (pend < r->size || pend > p->size) { LOG("【红】vpool: request %d exceeds physical pool (%#llx > %#llx)", i, pend, p->size); return 0; }
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
@@ -243,6 +270,7 @@ static int point_at(pool_t *v, int count, const totk_mapping_request *r) {
     }
 #endif
 #endif
+#endif
     return 1;
 }
 
@@ -270,6 +298,9 @@ static int apply_request(pool_t *v, const totk_mapping_request *r) {
         kr = mach_vm_remap(mach_task_self(), &dst, r->size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
                            (mach_vm_address_t)(uintptr_t)(p->mem + r->physical_offset), FALSE, &cur, &max, VM_INHERIT_NONE);
         if (kr == KERN_SUCCESS && (cur & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE)) { LOG("【红】vpool: alias lost RW (prot=%d)", cur); return 0; }
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+        if (kr == KERN_SUCCESS) vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, (uintptr_t)(p->mem + r->physical_offset));
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
         if (kr == KERN_SUCCESS) vmap_note((uintptr_t)(v->mem + r->virtual_offset), r->size, (uintptr_t)(p->mem + r->physical_offset));
 #else
@@ -283,6 +314,7 @@ static int apply_request(pool_t *v, const totk_mapping_request *r) {
                virtual 0x2a1 CPU-no-access, so no GPU binding names a physical address) */
             alias_note((uint64_t)(uintptr_t)(v->mem + r->virtual_offset), r->size);
         }
+#endif
 #endif
 #endif
     }
@@ -299,6 +331,8 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
     if (count < 0 || (count && !r)) { LOG("【红】vpool: invalid request count %d", count); return 0; }
     for (int i = 0; i < count; i++) if (!check_request(v, &r[i], i)) return 0;
     pthread_mutex_lock(&g_map_mu);
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
@@ -308,12 +342,16 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
     for (int i = 0; i < count; i++) if (!check_remap(v, &r[i], i)) { pthread_mutex_unlock(&g_map_mu); return 0; }
 #endif
 #endif
+#endif
     // GPU page tables of the old zero-copy buffer and dirty-page protections refer to the replaced pages.
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
 #else
     __atomic_store_n(&g_aliases_used, 1, __ATOMIC_RELEASE);
+#endif
 #endif
 #endif
     nvn_dirty_remove_range(v->mem);
@@ -324,6 +362,8 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
     nvn_dirty_add_range(v->mem, v->size);
     pthread_mutex_unlock(&g_map_mu);
     if (!ok) die("vpool: mapping failed after validation; virtual pool %p is inconsistent", (void *)v);
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
@@ -334,6 +374,7 @@ int totk_vpool_map(pool_t *v, int count, const totk_mapping_request *r) {
             LOG("vpool:   v+%#llx <- %s p+%#llx size %#llx (physical pool %p size %#llx flags %#x)", (unsigned long long)r[i].virtual_offset,
                 p ? "physical" : "unmap", (unsigned long long)r[i].physical_offset, (unsigned long long)r[i].size,
                 p ? (void *)p->mem : NULL, p ? (unsigned long long)p->size : 0ull, p ? p->flags : 0u); } } }
+#endif
 #endif
 #endif
     return 1;

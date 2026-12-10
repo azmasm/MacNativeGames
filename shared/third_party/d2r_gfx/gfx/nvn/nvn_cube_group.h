@@ -1,3 +1,25 @@
+#if defined(GAME_PSV)
+/* cube-face-set pass groups ("cube merge", PSV_CUBE_MERGE, default on; runtime `flag cube_merge 0|1`).
+   Included by nvn_mtl.m before draw_inner; the globals it needs (g_cg, g_cg_on, g_cg_force_layers, g_cg_cur) are
+   declared near the top of nvn_mtl.m because rp_begin_ex and dm_gfx_set_flag use them.
+
+   The environment-probe filter (fragment f3fc460c) renders the six faces of one cube level through six colour attachments
+   with one triangle, in its own pass: 6 cubes x 2 levels = 12 passes per frame, each paying the ~50 us per-pass cost of
+   the M4 for 16x16 / 8x8 pixels of work. Here consecutive passes of that shape are taken off the replay (the draw's
+   state S, scissor and draw record are snapshotted, like the TBDR deferral) and landed as ONE layered pass per
+   (format, level size): attachment f is a six-layer temp 2D array for face f, the draw of cube c writes layer c (the
+   per-draw layer constant of the existing layered passes, vs_fn_for), and 36 single-slice copies move the faces from the
+   cubes into the temps before the pass (the pass loads the cube contents exactly, whatever the draw does) and back after
+   it. The six attachments must be six different textures: the Metal validation layer refuses six slice windows of one
+   texture even when the written layers are disjoint (scripts/diag/metal_cube_group_probe.m: layout A).
+
+   Safety: a group pends only across consecutive cube-face-set passes. Any other SetRenderTargets, any op that is not a
+   pure state / binding op (copies, dispatches, clears, counters, events, inline uniform updates), the end of the
+   submission, a second draw in a taken pass, and any draw that is not taken itself land the pending groups first, in
+   record order, so nothing can observe the cubes between the game's pass and the merged one. A member that reads a cube
+   another member already wrote is preceded by a flush (it would read the pre-pass copy otherwise). A group of one, or
+   a group whose attachments cannot be matched to the temps, is replayed as plain passes in order. */
+#else
 /* TOTK: cube-face-set pass groups ("cube merge", TOTK_CUBE_MERGE, default on; runtime `flag cube_merge 0|1`).
    Included by nvn_mtl.m before draw_inner; the globals it needs (g_cg, g_cg_on, g_cg_force_layers, g_cg_cur) are
    declared near the top of nvn_mtl.m because rp_begin_ex and dm_gfx_set_flag use them.
@@ -18,13 +40,18 @@
    record order, so nothing can observe the cubes between the game's pass and the merged one. A member that reads a cube
    another member already wrote is preceded by a flush (it would read the pre-pass copy otherwise). A group of one, or
    a group whose attachments cannot be matched to the temps, is replayed as plain passes in order. */
+#endif
 #define CG_MAX 6          // members (cubes) per group = temp layers
 #define CG_GROUPS 4       // groups pending at once (the game interleaves the two levels of each cube: two groups)
 #define CG_TEMPS 8        // cached temp sets (one per attachment format and level size)
 
 static int cg_on(void) {
     int v = atomic_load(&g_cg_on);
+#if defined(GAME_PSV)
+    if (v < 0) { const char *e = getenv("PSV_CUBE_MERGE"); v = !(e && !strcmp(e, "0")); atomic_store(&g_cg_on, v); if (!v) MLOG("PSV_CUBE_MERGE=0：立方体面通道合并关闭"); }
+#else
     if (v < 0) { const char *e = getenv("TOTK_CUBE_MERGE"); v = !(e && !strcmp(e, "0")); atomic_store(&g_cg_on, v); if (!v) MLOG("TOTK_CUBE_MERGE=0：立方体面通道合并关闭"); }
+#endif
     return v && lay_on();
 }
 // A SetRenderTargets that is the six faces of one cube level: the same cube in all six slots, slot i viewing layer i,
@@ -51,7 +78,11 @@ static int cg_op_safe(unsigned op) {
         case OP_END: case OP_JUMP: case OP_BEGIN: case OP_CALL: case OP_VIEWPORTS: case OP_SCISSOR: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM:
         case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX:
         case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_RASTER_DISCARD:
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+        case OP_ALPHA_REF: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_ENABLE: case OP_RENDER_COND: case OP_DRAW: case OP_DRAW_IDX: case OP_SET_RT: return 1;
+#else
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_ENABLE: case OP_RENDER_COND: case OP_DRAW: case OP_DRAW_IDX: case OP_SET_RT: return 1;
+#endif
         default: return 0;
     }
 }

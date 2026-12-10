@@ -34,6 +34,8 @@ void runtime_memory_probe(void){
  check(runtime_module_permission(relro+4096,4096,3)==0xd401,"RELRO locked reprotection rejected");
  check(runtime_module_query(relro+4096,&mb,&ms,&state,&perm,&attr)&&perm==1&&attr==16&&ms==4096,"RELRO locked query");
  uint64_t r[31]={0};r[1]=14;call(0x29,r);uint64_t dst=r[1]+0x13000;
+#if defined(GAME_PSV)
+#else
 #if defined(GAME_XCX)
  /* XCX supplies an 8 KiB static thread stack in writable module data.
     Read-only/locked data and executable pages must remain ineligible. */
@@ -52,6 +54,7 @@ void runtime_memory_probe(void){
  r[0]=dst;r[1]=relro+4096;r[2]=4096;call(4,r);check(r[0]!=0,"reject locked read-only module stack");
  r[0]=dst;r[1]=(uintptr_t)runtime_module_base("main");r[2]=4096;call(4,r);check(r[0]!=0,"reject executable module stack");
 #endif
+#endif
  r[1]=0x200000;call(1,r);check(!r[0],"probe heap");uint8_t *src=(void *)(uintptr_t)(r[1]+0x13000);
  {
   unsigned char object[0x100]={0};
@@ -59,7 +62,11 @@ void runtime_memory_probe(void){
   void (*destroy)(void *)=runtime_symbol("_ZN2nn2os21DestroyTransferMemoryEPNS0_18TransferMemoryTypeE");
   check(create&&destroy,"transfer-memory SDK exports");
   uint32_t result=create(object,(void *)((uintptr_t)src&~0x3fffULL),0x10000,0);
+#if defined(GAME_PSV)
+  fprintf(stderr,"[psv-memory] SDK transfer create result=%#x object=%02x handle=%#x\n",result,object[0],*(uint32_t *)(void *)(object+0x18));
+#else
   fprintf(stderr,"[totk-memory] SDK transfer create result=%#x object=%02x handle=%#x\n",result,object[0],*(uint32_t *)(void *)(object+0x18));
+#endif
   check(result==0,"SDK transfer-memory create result");destroy(object);
  }
  for(unsigned i=0;i<0x10000;i++)src[i]=(unsigned char)(i*13+7);
@@ -96,12 +103,18 @@ void runtime_memory_probe(void){
  r[1]=7;call(0x29,r);check(r[1]==used,"recovered physical map accounting");
  r[0]=alias+4096;r[1]=4096;call(0x2d,r);check(!r[0],"alias free tail");
  r[0]=alias;r[1]=8192;call(0x2d,r);check(!r[0],"alias complete unmap covering free hole");
+#if defined(GAME_PSV)
+ puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 64 KiB stack move/copyback, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
+#else
 #if defined(GAME_XCX)
  puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 8/32 KiB writable-module and 64 KiB heap stack move/copyback, text/RELRO rejection, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
 #else
  puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 64 KiB stack move/copyback, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
 #endif
+#endif
 }
+#if defined(GAME_PSV)
+#else
 #if defined(GAME_XCX)
 
 /* XCX needs a real 60-GiB virtual reservation, but commits only sparse pages.
@@ -126,4 +139,5 @@ void runtime_address_probe(void){
  for(unsigned i=0;i<2;i++){r[0]=addresses[i];r[1]=0x4000;call(0x2d,r);check(!r[0],"sparse alias release");}
  printf("{\"status\":\"pass\",\"scope\":\"real 60 GiB VA, sparse first/last pages, ASLR bounds, full-width HIPC addresses\",\"alias_base\":\"%llx\",\"alias_bytes\":%llu}\n",(unsigned long long)base,(unsigned long long)size);
 }
+#endif
 #endif

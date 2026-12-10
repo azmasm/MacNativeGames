@@ -11,6 +11,8 @@
 #pragma once
 #include <stdint.h>
 
+#if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 /* TEXU / SAMPU: combined texture/sampler handle at byte offset off of user uniform slot reg. */
 #else
@@ -18,7 +20,18 @@
 /* TEXU / SAMPU: combined texture/sampler handle at byte offset off of user uniform slot reg. */
 #endif
 #endif
+#endif
 enum { NVN_RB_CBUF = 1, NVN_RB_SAMP, NVN_RB_TEX, NVN_RB_IMG, NVN_RB_TBUF,
+#if defined(GAME_OT0) || defined(GAME_SSBU) || defined(GAME_TMNT)
+       NVN_RB_SBUFP, NVN_RB_SUPPORT, NVN_RB_C1, NVN_RB_DRV0, NVN_RB_DRV2, NVN_RB_SAMPT, NVN_RB_UBOP, NVN_RB_SBUFU };   // SBUFU（TOTK）：存储缓冲地址由着色器自己从用户 uniform 槽 reg 的偏移 off 处读出 | SBUFU (TOTK): the storage buffer address is loaded by the shader from byte offset off of user uniform slot reg   // UBOP：计算阶段 uniform 槽 r 的设备指针（Maxwell 计算阶段经 c0 地址表 + 全局内存读 uniform）   // SAMPT：采样器取自贴图槽 r 的合并句柄（高位 = 采样器号）   // 绑定种类（json 的 type）；IMG = 可写贴图（D3D u_r，NVN 图像槽 r）；TBUF = 类型化缓冲（D3D t_r Buffer<T>，NVN 贴图槽 r 的缓冲贴图） | UBOP: device pointer of compute-stage uniform slot r (the Maxwell compute stage reads uniforms via the c0 address table + global memory)   // SAMPT: the sampler is taken from the combined handle of texture slot r (high bits = sampler ID)   // Binding kind (type in the json); IMG = writable texture (D3D u_r, NVN image slot r); TBUF = typed buffer (D3D t_r Buffer<T>, buffer texture in NVN texture slot r)
+#elif defined(GAME_XC3)
+       NVN_RB_SBUFP, NVN_RB_SUPPORT, NVN_RB_C1, NVN_RB_DRV0, NVN_RB_DRV2, NVN_RB_SAMPT, NVN_RB_UBOP, NVN_RB_SBUFU, NVN_RB_TFE,
+       NVN_RB_VBINFO, NVN_RB_VTXOUT, NVN_RB_GSVOUT, NVN_RB_GSIOUT, NVN_RB_IBTEX, NVN_RB_TRBTEX, NVN_RB_VBTEX };   // geometry as compute (Xenoblade Chronicles 3): reserved resources of that path, VBTEX reg = attribute   // TFE (Xenoblade Chronicles 3): emulated transform feedback buffer reg (0..3), a device pointer   // SBUFU（TOTK）：存储缓冲地址由着色器自己从用户 uniform 槽 reg 的偏移 off 处读出 | SBUFU (TOTK): the storage buffer address is loaded by the shader from byte offset off of user uniform slot reg   // UBOP：计算阶段 uniform 槽 r 的设备指针（Maxwell 计算阶段经 c0 地址表 + 全局内存读 uniform）   // SAMPT：采样器取自贴图槽 r 的合并句柄（高位 = 采样器号）   // 绑定种类（json 的 type）；IMG = 可写贴图（D3D u_r，NVN 图像槽 r）；TBUF = 类型化缓冲（D3D t_r Buffer<T>，NVN 贴图槽 r 的缓冲贴图） | UBOP: device pointer of compute-stage uniform slot r (the Maxwell compute stage reads uniforms via the c0 address table + global memory)   // SAMPT: the sampler is taken from the combined handle of texture slot r (high bits = sampler ID)   // Binding kind (type in the json); IMG = writable texture (D3D u_r, NVN image slot r); TBUF = typed buffer (D3D t_r Buffer<T>, buffer texture in NVN texture slot r)
+#elif defined(GAME_PSV)
+       NVN_RB_SBUFP, NVN_RB_SUPPORT, NVN_RB_C1, NVN_RB_DRV0, NVN_RB_DRV2, NVN_RB_SAMPT, NVN_RB_UBOP, NVN_RB_SBUFU, NVN_RB_TFE,
+       NVN_RB_VBINFO, NVN_RB_VTXOUT, NVN_RB_GSVOUT, NVN_RB_GSIOUT, NVN_RB_IBTEX, NVN_RB_TRBTEX, NVN_RB_VBTEX,
+       NVN_RB_SBSZ };   // SBSZ (Pokémon Violet): bytes bound per storage argument id, for the bounds the MSL rewrite adds (nvn_sb_guard.h)   // geometry as compute (Xenoblade Chronicles 3): reserved resources of that path, VBTEX reg = attribute   // TFE (Xenoblade Chronicles 3): emulated transform feedback buffer reg (0..3), a device pointer   // SBUFU（the earlier port）：存储缓冲地址由着色器自己从用户 uniform 槽 reg 的偏移 off 处读出 | SBUFU : the storage buffer address is loaded by the shader from byte offset off of user uniform slot reg   // UBOP：计算阶段 uniform 槽 r 的设备指针（Maxwell 计算阶段经 c0 地址表 + 全局内存读 uniform）   // SAMPT：采样器取自贴图槽 r 的合并句柄（高位 = 采样器号）   // 绑定种类（json 的 type）；IMG = 可写贴图（D3D u_r，NVN 图像槽 r）；TBUF = 类型化缓冲（D3D t_r Buffer<T>，NVN 贴图槽 r 的缓冲贴图） | UBOP: device pointer of compute-stage uniform slot r (the Maxwell compute stage reads uniforms via the c0 address table + global memory)   // SAMPT: the sampler is taken from the combined handle of texture slot r (high bits = sampler ID)   // Binding kind (type in the json); IMG = writable texture (D3D u_r, NVN image slot r); TBUF = typed buffer (D3D t_r Buffer<T>, buffer texture in NVN texture slot r)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
        NVN_RB_SBUFP, NVN_RB_SUPPORT, NVN_RB_C1, NVN_RB_DRV0, NVN_RB_DRV2, NVN_RB_SAMPT, NVN_RB_UBOP, NVN_RB_SBUFU, NVN_RB_TEXU, NVN_RB_SAMPU };   // SBUFU（TOTK）：存储缓冲地址由着色器自己从用户 uniform 槽 reg 的偏移 off 处读出 | SBUFU (TOTK): the storage buffer address is loaded by the shader from byte offset off of user uniform slot reg   // UBOP：计算阶段 uniform 槽 r 的设备指针（Maxwell 计算阶段经 c0 地址表 + 全局内存读 uniform）   // SAMPT：采样器取自贴图槽 r 的合并句柄（高位 = 采样器号）   // 绑定种类（json 的 type）；IMG = 可写贴图（D3D u_r，NVN 图像槽 r）；TBUF = 类型化缓冲（D3D t_r Buffer<T>，NVN 贴图槽 r 的缓冲贴图） | UBOP: device pointer of compute-stage uniform slot r (the Maxwell compute stage reads uniforms via the c0 address table + global memory)   // SAMPT: the sampler is taken from the combined handle of texture slot r (high bits = sampler ID)   // Binding kind (type in the json); IMG = writable texture (D3D u_r, NVN image slot r); TBUF = typed buffer (D3D t_r Buffer<T>, buffer texture in NVN texture slot r)
 #else
@@ -28,16 +41,30 @@ enum { NVN_RB_CBUF = 1, NVN_RB_SAMP, NVN_RB_TEX, NVN_RB_IMG, NVN_RB_TBUF,
        NVN_RB_SBUFP, NVN_RB_SUPPORT, NVN_RB_C1, NVN_RB_DRV0, NVN_RB_DRV2, NVN_RB_SAMPT, NVN_RB_UBOP, NVN_RB_SBUFU };   // SBUFU（TOTK）：存储缓冲地址由着色器自己从用户 uniform 槽 reg 的偏移 off 处读出 | SBUFU (TOTK): the storage buffer address is loaded by the shader from byte offset off of user uniform slot reg   // UBOP：计算阶段 uniform 槽 r 的设备指针（Maxwell 计算阶段经 c0 地址表 + 全局内存读 uniform）   // SAMPT：采样器取自贴图槽 r 的合并句柄（高位 = 采样器号）   // 绑定种类（json 的 type）；IMG = 可写贴图（D3D u_r，NVN 图像槽 r）；TBUF = 类型化缓冲（D3D t_r Buffer<T>，NVN 贴图槽 r 的缓冲贴图） | UBOP: device pointer of compute-stage uniform slot r (the Maxwell compute stage reads uniforms via the c0 address table + global memory)   // SAMPT: the sampler is taken from the combined handle of texture slot r (high bits = sampler ID)   // Binding kind (type in the json); IMG = writable texture (D3D u_r, NVN image slot r); TBUF = typed buffer (D3D t_r Buffer<T>, buffer texture in NVN texture slot r)
 #endif
 #endif
+#endif
 enum { NVN_DPF_FLOAT = 0, NVN_DPF_UINT, NVN_DPF_SINT, NVN_DPF_DEPTH };            // 哑贴图像素类（由 msl_type 定） | Dummy texture pixel class (determined by msl_type)
 enum { NVN_CT_FLOAT = 0, NVN_CT_UINT, NVN_CT_INT };                               // 顶点输入分量类型 | Vertex input component type
+#if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_XC3)
+#define NVN_REFL_MAXB 128
+#else
 #define NVN_REFL_MAXB 64
+#endif
 #define NVN_REFL_MAXV 32
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+// Super Mario Odyssey: textures whose combined handle the shader loads from a user uniform block get the texture slots
+// from NVN_UTEX_SLOT0 up (BindTextures never reaches them; nvn_mtl.m dies if it does), at most NVN_UTEX_MAX per shader.
+#define NVN_UTEX_SLOT0 120
+#define NVN_UTEX_MAX 8
+#endif
 
 typedef struct {
     uint8_t kind, rw;        // rw：存储缓冲 access 为 read_write / write / device | rw: storage buffer access is read_write / write / device
     uint8_t dtt, dpf;        // 贴图槽未绑时的哑贴图：MTLTextureType 数值、像素类 | Dummy texture when the texture slot is unbound: MTLTextureType value, pixel class
     uint16_t reg, aid;       // D3D 寄存器号、参数缓冲内序号 | D3D register number, index within the argument buffer
     uint16_t off;            // SBUFU：uniform 块内的指针字节偏移 | SBUFU: byte offset of the pointer inside the uniform block
+#if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_XC3)
+    uint8_t ptr, arr;
+#endif
 } nvn_rbind;
 typedef struct {
     int nb, abi, nv;         // 绑定数、参数缓冲槽、顶点输入数 | Binding count, argument buffer slot, vertex input count
@@ -45,7 +72,17 @@ typedef struct {
     struct { uint8_t loc, ct, nvn; } v[NVN_REFL_MAXV];   // loc：Metal 顶点属性槽（DXBC 输入寄存器）；nvn：NVN 顶点属性号（HLSL 语义 ATTRn 的 n） | loc: Metal vertex attribute slot (DXBC input register); nvn: NVN vertex attribute number (the n of HLSL semantic ATTRn)
     uint16_t tg[3];          // 计算线程组大小（无 = 0） | Compute thread group size (none = 0)
     uint8_t route_b, has_c1; // B 路线；有 c1 常数段 | Route B; has a c1 constant segment
+#if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_XC3)
+    uint8_t drv_json_unfillable, bindless_slots;
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+    // Super Mario Odyssey: texture slot NVN_UTEX_SLOT0 + i holds the 32-bit handle at byte utex[i].off of user uniform
+    // slot utex[i].reg, read at each draw (nvn_mtl.m utex_fill; nvn_refl.m utex_slot)
+    uint8_t nutex; struct { uint8_t reg; uint16_t off; } utex[NVN_UTEX_MAX];
+#endif
     uint8_t drv_read[3];     // B：运行时读驱动段 c0 / c2（下标 0、2；出包时由 MSL 静态统计，tools/dmsh_build.py drv_reads） | B: reads driver segments c0 / c2 at runtime (indices 0, 2; gathered statically from the MSL at packaging time, tools/dmsh_build.py drv_reads)
+#if defined(GAME_PSV) || defined(GAME_XC3)
+    uint16_t in_words, out_words;   // geometry as compute: words per vertex read / written (nvn-geometry-shaders.md)
+#endif
     uint16_t c1_len;         // c1 常数段长度（B；全库 0 / 256 / 512 / 768） | Length of the c1 constant segment (B; 0 / 256 / 512 / 768 across the whole library)
     // 全覆盖首绘证明用（dmsh_build.py raster_facts；缺字段 = 不可证）：顶点——位置 xyz 原样取自属性 pos_attr（-1 = 否），w 为常数 1（pos_w1）或取同属性 .w；
     // 片元——可能丢弃、写 sample_mask、写出的颜色号位图

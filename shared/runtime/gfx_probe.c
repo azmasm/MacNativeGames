@@ -1,4 +1,8 @@
+#if defined(GAME_PSV)
+/* Guard real the earlier port-sized opaque objects through production NVN thunks. */
+#else
 /* Guard real TOTK-sized opaque objects through production NVN thunks. */
+#endif
 #include "runtime.h"
 #include "../third_party/d2r_gfx/gfx/nvn/nvn_protos.h"
 #include <stdio.h>
@@ -23,7 +27,11 @@ static void probe_texture_plan(void) {
  rf.b[7]=(nvn_rbind){.kind=NVN_RB_IMG,.reg=0};
  const uint16_t expected[]={127,9,159,127,128};
  unsigned count=nvn_texture_plan(&rf,output.slots);
+#if defined(GAME_PSV)
+ if(getenv("PSV_PROBE_NEGATIVE") && atoi(getenv("PSV_PROBE_NEGATIVE"))==12)output.slots[2]=31;
+#else
  if(getenv("TOTK_PROBE_NEGATIVE") && atoi(getenv("TOTK_PROBE_NEGATIVE"))==12)output.slots[2]=31;
+#endif
  if(count!=5 || memcmp(output.slots,expected,sizeof expected))runtime_fail("texture plan ordered handles / image namespace");
  for(unsigned i=count;i<NVN_REFL_MAXB;i++)if(output.slots[i]!=0xa5a5)runtime_fail("texture plan wrote outside selected slots");
  rf.nb=NVN_REFL_MAXB;
@@ -92,6 +100,9 @@ void runtime_gfx_probe(int negative){
  if(negative){((uint64_t(*)(const void *))fn("nvnCommandBufferDrawTexture"))(NULL);runtime_fail("unimplemented NVN returned");}
  struct{alignas(16) NVNtexture value;unsigned char guard[64];} texture;
  NVNtextureBuilder builder;memset(&builder,0,sizeof(builder));memset(&texture,0xa5,sizeof(texture));
+#if defined(GAME_PSV)
+ CALL(nvnTextureBuilderSetDefaults,&builder);CALL(nvnTextureBuilderSetSize2D,&builder,1920,1080);CALL(nvnTextureBuilderSetFormat,&builder,NVN_FORMAT_RGBA8);
+#else
 #if defined(GAME_XCX)
  CALL(nvnTextureBuilderSetDefaults,&builder);
  if(CALL(nvnTextureBuilderGetDepthStencilMode,&builder)!=NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH)runtime_fail("default depth sampling");
@@ -101,11 +112,14 @@ void runtime_gfx_probe(int negative){
 #else
  CALL(nvnTextureBuilderSetDefaults,&builder);CALL(nvnTextureBuilderSetSize2D,&builder,1920,1080);CALL(nvnTextureBuilderSetFormat,&builder,NVN_FORMAT_RGBA8);
 #endif
+#endif
  if(CALL(nvnTextureBuilderGetStorageClass,&builder)!=1)runtime_fail("encoded texture storage class");
  if(!CALL(nvnTextureInitialize,&texture.value,&builder))runtime_fail("texture initialize");
  if(CALL(nvnTextureGetWidth,&texture.value)!=1920||CALL(nvnTextureGetHeight,&texture.value)!=1080||CALL(nvnTextureGetDepth,&texture.value)!=1)runtime_fail("texture dimensions");
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture wrote past 128-byte object");
  if(CALL(nvnTextureGetStorageClass,&texture.value)!=CALL(nvnTextureBuilderGetStorageClass,&builder))runtime_fail("texture storage class identity");
+#if defined(GAME_PSV)
+#else
 #if defined(GAME_XCX)
  if(CALL(nvnTextureGetDepthStencilMode,&texture.value)!=NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL)runtime_fail("texture inherits stencil sampling");
  NVNtextureView view;CALL(nvnTextureViewSetDefaults,&view);NVNtextureDepthStencilMode mode;
@@ -113,8 +127,13 @@ void runtime_gfx_probe(int negative){
  CALL(nvnTextureViewSetDepthStencilMode,&view,NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH);
  if(!CALL(nvnTextureViewGetDepthStencilMode,&view,&mode)||mode!=NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH)runtime_fail("explicit depth plane override");
 #endif
+#endif
  CALL(nvnTextureFinalize,&texture.value);
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture finalize overflow");
+#if defined(GAME_PSV)
+ int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);if(major!=55||minor<15)runtime_fail("the earlier port NVN ABI target");
+ if(lookup("PSV_not_an_nvn_entry"))runtime_fail("unknown NVN lookup should be null");
+#else
 #if defined(GAME_XCX)
  int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);if(major!=55||minor<15)runtime_fail("TOTK NVN ABI target");
 #else
@@ -127,6 +146,7 @@ void runtime_gfx_probe(int negative){
 #endif
 #endif
  if(lookup("TOTK_not_an_nvn_entry"))runtime_fail("unknown NVN lookup should be null");
+#endif
  probe_linear_layout();
  probe_minimal_layout();
  extern void dm_nvn_probe_present_interval(void); dm_nvn_probe_present_interval();

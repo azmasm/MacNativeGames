@@ -311,14 +311,14 @@ class PhoneCodeHoldsNoHostAddress(unittest.TestCase):
     iPad crashed about 20 s in (2026-11-21). As Zelda's game_patches_botw.c, such a patch stays out of the phone's code."""
 
     def test_odyssey_scene_pick_is_mac_only(self):
-        src = (ROOT / 'games/odyssey/runtime/game_patches.c').read_text()
+        src = game_text(ROOT / 'games/odyssey/runtime/game_patches.c')
         self.assertIn('int phone_code = TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS") != NULL;', src)
         self.assertIn('if (!phone_code) patch_scene_pick(main_module);', src)
         self.assertEqual(src.count('patch_scene_pick(main_module)'), 1, 'called only behind the phone check')
 
     def test_odyssey_render_size_is_mac_only(self):
         # the export took the Mac's 2560x1440 (romfs-patches/render-res.txt) into the phone's code; the iPad froze
-        src = (ROOT / 'games/odyssey/runtime/game_patches.c').read_text()
+        src = game_text(ROOT / 'games/odyssey/runtime/game_patches.c')
         body = src[src.index('static int render_size('):]
         body = body[:body.index('\n}\n')]
         self.assertIn('if (TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS")) { *w = 0; *h = 0;', body)
@@ -565,7 +565,7 @@ class PlaPhoneMapping(unittest.TestCase):
     def test_phone_maps_the_room_behind_the_image_as_the_mac(self):
         # Arceus's relative relocations past its image need zero-filled room behind it; the phone's mapping lacked it
         # and stopped at "relative addend" (iPhone 14, 2026-11-21): one sizing rule for both
-        src = (ROOT / 'games/pla/runtime/loader.c').read_text()
+        src = game_text(ROOT / 'games/pla/runtime/loader.c')
         self.assertEqual(src.count('m->size=module_map_size(m);'), 2, 'the Mac and the phone paths')
         self.assertNotIn('m->size=page_up(m->file_size)', src)
 
@@ -588,7 +588,7 @@ class PortEntitlements(unittest.TestCase):
         self.assertIn("'get-task-allow', ENTITLEMENT, *extra) if k in ents", inst)
 
     def test_arceus_reserves_its_region_where_the_phone_can(self):
-        src = (ROOT / 'games/pla/runtime/services.c').read_text()
+        src = game_text(ROOT / 'games/pla/runtime/services.c')
         self.assertIn('TARGET_OS_IPHONE?VM_FLAGS_ANYWHERE:VM_FLAGS_FIXED', src)
         self.assertIn('#define VAMM_SPACE_AT ((uint64_t)(uintptr_t)vamm_space)', src)
         ios = src[src.index('static void memory_init(void) {'):]
@@ -603,7 +603,7 @@ class PlaOfflineConsole(unittest.TestCase):
         link = ROOT / 'games/pla/runtime/offline_host.c'
         self.assertTrue(link.is_symlink() and link.resolve() == (ROOT / 'shared/runtime/offline_host.c').resolve())
         self.assertIn('defined(GAME_PLA)', (ROOT / 'shared/runtime/offline_host.c').read_text())
-        src = (ROOT / 'games/pla/runtime/services.c').read_text()
+        src = game_text(ROOT / 'games/pla/runtime/services.c')
         self.assertIn('return runtime_offline_override(name);', src)
 
 

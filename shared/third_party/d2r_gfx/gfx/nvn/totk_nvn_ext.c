@@ -63,10 +63,16 @@ NVN(nvnTextureBuilderGetLevels, int, const NVNtextureBuilder *b) { return (int)C
 NVN(nvnTextureBuilderGetFormat, NVNformat, const NVNtextureBuilder *b) { return (NVNformat)CTB(b)->d.format; }
 NVN(nvnTextureBuilderGetSamples, int, const NVNtextureBuilder *b) { return CTB(b)->d.samples; }
 NVN(nvnTextureBuilderGetSwizzle, void, const NVNtextureBuilder *b, NVNtextureSwizzle *r, NVNtextureSwizzle *g, NVNtextureSwizzle *bl, NVNtextureSwizzle *a) { get_swizzle(&CTB(b)->d, r, g, bl, a); }
+#if defined(GAME_XC3)
+NVN(nvnTextureBuilderGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtextureBuilder *b) { return CTB(b)->d.stencil_mode ? NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL : NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+NVN(nvnTextureBuilderGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtextureBuilder *b) { (void)b; return NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
+#else
 #if defined(GAME_XCX)
 NVN(nvnTextureBuilderGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtextureBuilder *b) { return CTB(b)->d.stencil ? NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL : NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
 #else
 NVN(nvnTextureBuilderGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtextureBuilder *b) { (void)b; return NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
+#endif
 #endif
 NVN(nvnTextureBuilderGetStride, ptrdiff_t, const NVNtextureBuilder *b) { return (ptrdiff_t)CTB(b)->d.stride; }
 NVN_NOPROTO(nvnTextureBuilderGetMemoryPool, const NVNmemoryPool *, const NVNtextureBuilder *b) { return (const NVNmemoryPool *)(const void *)CTB(b)->pool; }
@@ -76,10 +82,16 @@ NVN(nvnTextureGetLevels, int, const NVNtexture *t) { return (int)CTX(t)->d.level
 NVN(nvnTextureGetFormat, NVNformat, const NVNtexture *t) { return (NVNformat)CTX(t)->d.format; }
 NVN(nvnTextureGetSamples, int, const NVNtexture *t) { return CTX(t)->d.samples; }
 NVN(nvnTextureGetSwizzle, void, const NVNtexture *t, NVNtextureSwizzle *r, NVNtextureSwizzle *g, NVNtextureSwizzle *b, NVNtextureSwizzle *a) { get_swizzle(&CTX(t)->d, r, g, b, a); }
+#if defined(GAME_XC3)
+NVN(nvnTextureGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtexture *t) { return CTX(t)->d.stencil_mode ? NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL : NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+NVN(nvnTextureGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtexture *t) { (void)t; return NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
+#else
 #if defined(GAME_XCX)
 NVN(nvnTextureGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtexture *t) { return CTX(t)->d.stencil ? NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL : NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
 #else
 NVN(nvnTextureGetDepthStencilMode, NVNtextureDepthStencilMode, const NVNtexture *t) { (void)t; return NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; }
+#endif
 #endif
 NVN(nvnTextureGetStride, ptrdiff_t, const NVNtexture *t) { return (ptrdiff_t)CTX(t)->d.stride; }
 NVN(nvnTextureGetTextureAddress, NVNtextureAddress, const NVNtexture *t) { return (NVNtextureAddress)(uintptr_t)CTX(t)->mem; }
@@ -111,6 +123,16 @@ NVN(nvnTextureViewSetSwizzle, void, NVNtextureView *v, NVNtextureSwizzle r, NVNt
     if ((unsigned)r > 5 || (unsigned)g > 5 || (unsigned)b > 5 || (unsigned)a > 5) die("invalid NVN texture view swizzle");
     VW(v)->set_swizzle = 1; VW(v)->swz[0] = (uint8_t)r; VW(v)->swz[1] = (uint8_t)g; VW(v)->swz[2] = (uint8_t)b; VW(v)->swz[3] = (uint8_t)a;
 }
+#if defined(GAME_XC3)
+// A view may sample the stencil plane of a depth-stencil texture (Bayonetta 3); nvn_mtl.m makes it an X32_Stencil8 view.
+NVN(nvnTextureViewSetDepthStencilMode, void, NVNtextureView *v, NVNtextureDepthStencilMode m) {
+    if (m != NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH && m != NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL) die("invalid NVN depth/stencil mode %d", (int)m);
+    VW(v)->set_stencil = m == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL;
+}
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+// Only depth-plane sampling is implemented (same restriction as the texture builder).
+NVN(nvnTextureViewSetDepthStencilMode, void, NVNtextureView *v, NVNtextureDepthStencilMode m) { (void)v; if (m != NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH) die("stencil-plane texture view sampling is not implemented"); }
+#else
 // A view may sample the stencil plane of a depth-stencil texture (Bayonetta 3); nvn_mtl.m makes it an X32_Stencil8 view.
 NVN(nvnTextureViewSetDepthStencilMode, void, NVNtextureView *v, NVNtextureDepthStencilMode m) {
     if (m != NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH && m != NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL) die("invalid NVN depth/stencil mode %d", (int)m);
@@ -120,6 +142,7 @@ NVN(nvnTextureViewSetDepthStencilMode, void, NVNtextureView *v, NVNtextureDepthS
     VW(v)->set_stencil = m == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL;
 #endif
 }
+#endif
 NVN(nvnTextureViewGetLevels, NVNboolean, const NVNtextureView *v, int *base, int *n) { *base = CVW(v)->base_level; *n = CVW(v)->nlevels; return CVW(v)->set_levels; }
 NVN(nvnTextureViewGetFormat, NVNboolean, const NVNtextureView *v, NVNformat *f) { *f = (NVNformat)CVW(v)->format; return CVW(v)->set_format; }
 NVN(nvnTextureViewGetTarget, NVNboolean, const NVNtextureView *v, NVNtextureTarget *t) { *t = (NVNtextureTarget)CVW(v)->target; return CVW(v)->set_target; }
@@ -128,6 +151,13 @@ NVN(nvnTextureViewGetSwizzle, NVNboolean, const NVNtextureView *v, NVNtextureSwi
     *r = (NVNtextureSwizzle)o->swz[0]; *g = (NVNtextureSwizzle)o->swz[1]; *b = (NVNtextureSwizzle)o->swz[2]; *a = (NVNtextureSwizzle)o->swz[3];
     return o->set_swizzle;
 }
+#if defined(GAME_XC3)
+NVN(nvnTextureViewGetDepthStencilMode, NVNboolean, const NVNtextureView *v, NVNtextureDepthStencilMode *m) {
+    *m = CVW(v)->set_stencil ? NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL : NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; return CVW(v)->set_stencil;
+}
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+NVN(nvnTextureViewGetDepthStencilMode, NVNboolean, const NVNtextureView *v, NVNtextureDepthStencilMode *m) { (void)v; *m = NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; return 0; }
+#else
 NVN(nvnTextureViewGetDepthStencilMode, NVNboolean, const NVNtextureView *v, NVNtextureDepthStencilMode *m) {
 #if defined(GAME_XCX)
     *m = CVW(v)->set_stencil ? NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL : NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; return CVW(v)->has_stencil_mode || CVW(v)->set_stencil;
@@ -135,12 +165,19 @@ NVN(nvnTextureViewGetDepthStencilMode, NVNboolean, const NVNtextureView *v, NVNt
     *m = CVW(v)->set_stencil ? NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL : NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH; return CVW(v)->set_stencil;
 #endif
 }
+#endif
 NVN(nvnTextureViewCompare, NVNboolean, const NVNtextureView *a, const NVNtextureView *b) {
     const view_t *x = CVW(a), *y = CVW(b);
+#if defined(GAME_XC3)
+    if (x->set_levels != y->set_levels || x->set_layers != y->set_layers || x->set_format != y->set_format || x->set_target != y->set_target || x->set_swizzle != y->set_swizzle || x->set_stencil != y->set_stencil) return 0;
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+    if (x->set_levels != y->set_levels || x->set_layers != y->set_layers || x->set_format != y->set_format || x->set_target != y->set_target || x->set_swizzle != y->set_swizzle) return 0;
+#else
 #if defined(GAME_XCX)
     if (x->set_levels != y->set_levels || x->set_layers != y->set_layers || x->set_format != y->set_format || x->set_target != y->set_target || x->set_swizzle != y->set_swizzle || x->set_stencil != y->set_stencil || x->has_stencil_mode != y->has_stencil_mode) return 0;
 #else
     if (x->set_levels != y->set_levels || x->set_layers != y->set_layers || x->set_format != y->set_format || x->set_target != y->set_target || x->set_swizzle != y->set_swizzle || x->set_stencil != y->set_stencil) return 0;
+#endif
 #endif
     if (x->set_levels && (x->base_level != y->base_level || x->nlevels != y->nlevels)) return 0;
     if (x->set_layers && (x->min_layer != y->min_layer || x->nlayers != y->nlayers)) return 0;
@@ -209,6 +246,30 @@ NVN(nvnMultisampleStateGetAlphaToCoverageEnable, NVNboolean, const NVNmultisampl
 NVN(nvnMultisampleStateGetRasterSamples, int, NVNmultisampleState *s) { return CS(ms_st, s)->raster_samples; }
 NVN(nvnMultisampleStateSetRasterSamples, void, NVNmultisampleState *s, int n) { if (n < 0 || n > 16) die("raster samples %d", n); MS(ms_st, s)->raster_samples = (uint8_t)n; }
 NVN(nvnMultisampleStateSetAlphaToCoverageDither, void, NVNmultisampleState *s, uint32_t e) { MS(ms_st, s)->a2c_dither = (e & 0xff) != 0; }
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+/* Super Smash Bros. Ultimate 13.0.2 reads the coverage modulation mode back from its multisample states (frame 2). The mode
+   only acts with more raster samples than colour samples, which the Metal path does not draw; it is kept as state
+   (0 = none, the default from SetDefaults). */
+NVN_NOPROTO(nvnMultisampleStateSetCoverageModulationMode, void, NVNmultisampleState *s, int m) { if (m < 0 || m > 3) die("coverage modulation mode %d", m); MS(ms_st, s)->cov_mod = (uint8_t)m; }
+NVN_NOPROTO(nvnMultisampleStateGetCoverageModulationMode, int, const NVNmultisampleState *s) { return CS(ms_st, s)->cov_mod; }
+/* The rest of the multisample state Smash reads back (its graphics library compares whole states): coverage-to-colour and
+   the sample-location switches are kept as set; drawing ignores them as before (SetSampleLocations stores nothing). */
+NVN_NOPROTO(nvnMultisampleStateSetCoverageToColorEnable, void, NVNmultisampleState *s, uint32_t e) { MS(ms_st, s)->cov2color_en = (e & 0xff) != 0; }
+NVN_NOPROTO(nvnMultisampleStateGetCoverageToColorEnable, NVNboolean, const NVNmultisampleState *s) { return CS(ms_st, s)->cov2color_en; }
+NVN_NOPROTO(nvnMultisampleStateSetCoverageToColorOutput, void, NVNmultisampleState *s, int o) { if (o < 0 || o > 7) die("coverage-to-colour output %d", o); MS(ms_st, s)->cov2color_out = (uint8_t)o; }
+NVN_NOPROTO(nvnMultisampleStateGetCoverageToColorOutput, int, const NVNmultisampleState *s) { return CS(ms_st, s)->cov2color_out; }
+NVN_NOPROTO(nvnMultisampleStateGetAlphaToCoverageDither, NVNboolean, const NVNmultisampleState *s) { return CS(ms_st, s)->a2c_dither; }
+NVN_NOPROTO(nvnMultisampleStateGetSampleLocationsEnable, NVNboolean, const NVNmultisampleState *s) { return CS(ms_st, s)->sl_en; }
+NVN_NOPROTO(nvnMultisampleStateSetSampleLocationsGridEnable, void, NVNmultisampleState *s, uint32_t e) { MS(ms_st, s)->sl_grid = (e & 0xff) != 0; }
+NVN_NOPROTO(nvnMultisampleStateGetSampleLocationsGridEnable, NVNboolean, const NVNmultisampleState *s) { return CS(ms_st, s)->sl_grid; }
+/* The sample grid of the state's sample count: 1x1 (no programmable locations are kept). */
+NVN_NOPROTO(nvnMultisampleStateGetSampleLocationsGrid, void, NVNmultisampleState *s, int *w, int *h) { (void)s; if (w) *w = 1; if (h) *h = 1; }
+/* Advanced blend modes stop in SetAdvancedMode, so every state reads back mode 0 and the defaults of its options. */
+NVN_NOPROTO(nvnBlendStateGetAdvancedMode, int, const NVNblendState *s) { (void)s; return 0; }
+NVN_NOPROTO(nvnBlendStateGetAdvancedOverlap, int, const NVNblendState *s) { (void)s; return 0; }
+NVN_NOPROTO(nvnBlendStateGetAdvancedPremultipliedSrc, NVNboolean, const NVNblendState *s) { (void)s; return 0; }
+NVN_NOPROTO(nvnBlendStateGetAdvancedNormalizedDst, NVNboolean, const NVNblendState *s) { (void)s; return 0; }
+#endif
 NVN(nvnPolygonStateGetCullFace, NVNface, const NVNpolygonState *s) { return (NVNface)CS(poly_st, s)->cull; }
 NVN(nvnPolygonStateGetFrontFace, NVNfrontFace, const NVNpolygonState *s) { return (NVNfrontFace)CS(poly_st, s)->front; }
 NVN(nvnPolygonStateGetPolygonMode, NVNpolygonMode, const NVNpolygonState *s) { return (NVNpolygonMode)CS(poly_st, s)->mode; }
@@ -271,6 +332,10 @@ NVN_EXTRA(nvnTextureBuilderGetViewOffset, ptrdiff_t, const NVNtextureBuilder *b,
 NVN_EXTRA(nvnProgramGetSubtileSize, void, const NVNprogram *p) { (void)p; die("nvnProgramGetSubtileSize: signature not identified"); }
 
 // ---------- ZCull (Tegra depth-cull cache): no Metal equivalent; zero storage is needed and save/restore have nothing to move ----------
+#if defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+NVN(nvnTextureBuilderGetZCullStorageSize, size_t, const NVNtextureBuilder *b) { (void)b; return 0; }
+NVN(nvnTextureGetZCullStorageSize, size_t, const NVNtexture *t) { (void)t; return 0; }
+#else
 #if defined(GAME_EOW)
 /* DM_NVN_ZCULL_STORAGE=<bytes>: the size reported for a texture's ZCull save area (default 0, TOTK). Echoes of Wisdom
    allocates that area from its own GPU-memory allocator and crashes on a 0-byte request (nn::mem::NumberLineAllocator);
@@ -285,6 +350,7 @@ NVN(nvnTextureGetZCullStorageSize, size_t, const NVNtexture *t) { (void)t; retur
 #else
 NVN(nvnTextureBuilderGetZCullStorageSize, size_t, const NVNtextureBuilder *b) { (void)b; return 0; }
 NVN(nvnTextureGetZCullStorageSize, size_t, const NVNtexture *t) { (void)t; return 0; }
+#endif
 #endif
 NVN(nvnCommandBufferSaveZCullData, void, NVNcommandBuffer *c, NVNbufferAddress a, size_t n) { (void)c; (void)a; (void)n; }
 NVN(nvnCommandBufferRestoreZCullData, void, NVNcommandBuffer *c, NVNbufferAddress a, size_t n) { (void)c; (void)a; (void)n; }
@@ -302,6 +368,19 @@ NVN(nvnCommandBufferSetConservativeRasterDilate, void, NVNcommandBuffer *c, floa
 NVN(nvnCommandBufferSetSampleMask, void, NVNcommandBuffer *c, int m) {
     (void)c; if ((m & 0xffff) != 0xffff) { static int once; if (!once++) LOG("【红】SetSampleMask %#x: fixed-function sample mask not applied", m); }
 }
+#if defined(GAME_XC3)
+NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float r) { (void)c; (void)r; }   /* only used with the alpha test, reported in the replay */
+/* Metal always restarts strips at the all-ones index; other restart indices are reported. */
+NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t e, int index) {
+    (void)c; if ((e & 0xff) && index != -1 && index != 0xffff) { static int once; if (!once++) LOG("【红】SetPrimitiveRestart index %#x: Metal restarts only at the all-ones index", index); }
+}
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+/* nvnCommandBufferSetAlphaRef is recorded in hle_nvn.c (OP_ALPHA_REF, Q61). */
+/* Metal always restarts strips at the all-ones index; other restart indices are reported. */
+NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t e, int index) {
+    (void)c; if ((e & 0xff) && index != -1 && index != 0xffff) { static int once; if (!once++) LOG("【红】SetPrimitiveRestart index %#x: Metal restarts only at the all-ones index", index); }
+}
+#else
 NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float r) { (void)c; (void)r; }   /* only used with the alpha test, reported in the replay */
 #if defined(GAME_XCX)
 #else
@@ -309,6 +388,7 @@ NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float r) { (void)c; 
 NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t e, int index) {
     (void)c; if ((e & 0xff) && index != -1 && index != 0xffff) { static int once; if (!once++) LOG("【红】SetPrimitiveRestart index %#x: Metal restarts only at the all-ones index", index); }
 }
+#endif
 #endif
 /* Metal has no depth-bounds test. Disabling is exact; an enabled range is drawn without the test and reported. */
 NVN(nvnCommandBufferSetDepthBounds, void, NVNcommandBuffer *c, uint32_t e, float lo, float hi) {

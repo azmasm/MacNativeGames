@@ -4,12 +4,20 @@
 #include "../third_party/d2r_gfx/gfx/nvn/nvn_protos.h"
 #include "../third_party/d2r_gfx/gfx/nvn/nvn_obj.h"
 #include "../third_party/d2r_gfx/gfx/nvn/nvn_mtl.h"
+#if defined(GAME_PSV)
+#include "../third_party/d2r_gfx/gfx/nvn/psv_vpool.h"
+#else
 #include "../third_party/d2r_gfx/gfx/nvn/totk_vpool.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(GAME_PSV)
+#define PAGE PSV_VPOOL_PAGE
+#else
 #define PAGE TOTK_VPOOL_PAGE
+#endif
 #define PAGES 4
 static void *(*lookup)(const char *);
 static void *fn(const char *name){void *f=lookup(name);if(!f)runtime_fail("NVN vpool probe lookup");return f;}
@@ -24,7 +32,11 @@ static void pool_init(NVNmemoryPool *pool,void *storage,uint64_t size,int flags,
  expect(CALL(nvnMemoryPoolInitialize,pool,&b)==expect_ok,"memory pool initialize result");
 }
 static int map(NVNmemoryPool *v,const NVNmemoryPool *p,int64_t poff,int64_t voff,uint64_t n){
+#if defined(GAME_PSV)
+ psv_mapping_request r={p,poff,voff,n,1,0xdeadbeef};
+#else
  totk_mapping_request r={p,poff,voff,n,1,0xdeadbeef};
+#endif
  return CALL(nvnMemoryPoolMapVirtual,v,1,(const NVNmappingRequest *)(const void *)&r);
 }
 static uint8_t *mem(NVNmemoryPool *p){return ((pool_t *)(void *)p)->mem;}
@@ -84,5 +96,9 @@ void runtime_vpool_probe(void){
  expect(all(mem(&v2)+PAGE,0x3a,PAGE),"physical data survives unmap of another alias");
  CALL(nvnMemoryPoolFinalize,&v1);CALL(nvnMemoryPoolFinalize,&v2);CALL(nvnMemoryPoolFinalize,&phys);
  free(raw);
+#if defined(GAME_PSV)
+ printf("{\"status\":\"pass\",\"checks\":%d,\"request_bytes\":%zu,\"page_bytes\":%llu,\"scope\":\"NVNmappingRequest layout from runtime dump; CPU and Metal GPU aliasing between two virtual pools of one physical pool; unmap; 6 negative controls; no drawing\"}\n",checks,sizeof(psv_mapping_request),(unsigned long long)PAGE);
+#else
  printf("{\"status\":\"pass\",\"checks\":%d,\"request_bytes\":%zu,\"page_bytes\":%llu,\"scope\":\"NVNmappingRequest layout from runtime dump; CPU and Metal GPU aliasing between two virtual pools of one physical pool; unmap; 6 negative controls; no drawing\"}\n",checks,sizeof(totk_mapping_request),(unsigned long long)PAGE);
+#endif
 }

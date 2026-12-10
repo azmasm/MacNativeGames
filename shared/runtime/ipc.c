@@ -51,7 +51,11 @@ static uint32_t domain_add(IpcDomain *d, IpcSession *o) {
 }
 static IpcSession *domain_get(IpcDomain *d, uint32_t id) {
     pthread_mutex_lock(&d->lock); IpcSession *o = id < DOMAIN_OBJECTS ? d->objects[id] : NULL; pthread_mutex_unlock(&d->lock);
+#if defined(GAME_PSV)
+    if (!o) { fprintf(stderr, "[psv-ipc] domain object %u does not exist\n", id); runtime_fail("IPC domain object"); }
+#else
     if (!o) { fprintf(stderr, "[totk-ipc] domain object %u does not exist\n", id); runtime_fail("IPC domain object"); }
+#endif
     return o;
 }
 static void domain_close(IpcDomain *d, uint32_t id) {
@@ -79,7 +83,11 @@ void *ipc_guest(uint64_t addr, uint64_t size) {
     return (void *)(uintptr_t)addr;
 }
 const void *ipc_arg(const IpcRequest *rq, uint32_t off, uint32_t n) {
+#if defined(GAME_PSV)
+    if (off + n > rq->data_size) { fprintf(stderr, "[psv-ipc] cmd %u argument %u+%u beyond %u bytes\n", rq->cmd, off, n, rq->data_size); runtime_fail("IPC argument out of range"); }
+#else
     if (off + n > rq->data_size) { fprintf(stderr, "[totk-ipc] cmd %u argument %u+%u beyond %u bytes\n", rq->cmd, off, n, rq->data_size); runtime_fail("IPC argument out of range"); }
+#endif
     return rq->data + off;
 }
 void ipc_out(IpcResponse *rs, const void *p, uint32_t n) {
@@ -87,16 +95,32 @@ void ipc_out(IpcResponse *rs, const void *p, uint32_t n) {
     memcpy(rs->data + rs->data_size, p, n); rs->data_size += n;
 }
 _Noreturn void ipc_unimplemented(const IpcSession *s, const IpcRequest *rq) {
+#if defined(GAME_PSV)
+    fprintf(stderr, "[psv-ipc] %s: command %u not implemented (type %u, data %u bytes, x%u a%u b%u w%u c%u)\n",
+#else
     fprintf(stderr, "[totk-ipc] %s: command %u not implemented (type %u, data %u bytes, x%u a%u b%u w%u c%u)\n",
+#endif
             s->name, rq->cmd, rq->type, rq->data_size, rq->nx, rq->na, rq->nb, rq->nw, rq->nc);
     runtime_trace_guest(trace_fp, trace_lr);
     runtime_fail("IPC command not implemented");
 }
 
 /* ---------- HIPC framing ---------- */
+#if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_XC3)
+uint64_t runtime_ipc_address(uint64_t a);
+static uint64_t static_addr(const uint32_t *d) { return runtime_ipc_address(d[1] | ((uint64_t)((d[0] >> 12) & 0xf) << 32) | ((uint64_t)((d[0] >> 6) & 0x3f) << 36)); }
+static uint64_t buffer_addr(const uint32_t *d) { return runtime_ipc_address(d[1] | ((uint64_t)((d[2] >> 28) & 0xf) << 32) | ((uint64_t)((d[2] >> 2) & 0x3fffff) << 36)); }
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+uint64_t runtime_ipc_address(uint64_t a);   /* services.c: a 39-bit address in the alias mirror window gets bit 39 back */
+static uint64_t static_addr(const uint32_t *d) { return runtime_ipc_address(d[1] | ((uint64_t)((d[0] >> 12) & 0xf) << 32) | ((uint64_t)((d[0] >> 6) & 0x3f) << 36)); }
+static uint64_t buffer_addr(const uint32_t *d) { return runtime_ipc_address(d[1] | ((uint64_t)((d[2] >> 28) & 0xf) << 32) | ((uint64_t)((d[2] >> 2) & 0x3fffff) << 36)); }
+#else
 static uint64_t static_addr(const uint32_t *d) { return d[1] | ((uint64_t)((d[0] >> 12) & 0xf) << 32) | ((uint64_t)((d[0] >> 6) & 0x3f) << 36); }
 static uint64_t buffer_addr(const uint32_t *d) { return d[1] | ((uint64_t)((d[2] >> 28) & 0xf) << 32) | ((uint64_t)((d[2] >> 2) & 0x3fffff) << 36); }
+#endif
 static uint64_t buffer_size(const uint32_t *d) { return d[0] | ((uint64_t)((d[2] >> 24) & 0xf) << 32); }
+#if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_XCX)
 
 /* Public libnx HIPC layout: static addresses have 42 bits, mapped buffers 58.
@@ -109,6 +133,7 @@ void runtime_ipc_address_probe(uint64_t a){
  if(static_addr(x)!=a||buffer_addr(b)!=a||buffer_size(b)!=0x1234||
     (c[0]|((uint64_t)(c[1]&0xffff)<<32))!=a)runtime_fail("HIPC address roundtrip");
 }
+#endif
 #endif
 
 static void parse(const uint32_t *m, IpcRequest *rq, const uint32_t **data_words, unsigned *ndata) {
@@ -201,7 +226,11 @@ static void control(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
         rs->move[rs->nmove++] = runtime_ipc_new_session(s->name, s->handler, s->state, NULL);
         return;
     default:
+#if defined(GAME_PSV)
+        fprintf(stderr, "[psv-ipc] %s: control command %u not implemented\n", s->name, rq->cmd);
+#else
         fprintf(stderr, "[totk-ipc] %s: control command %u not implemented\n", s->name, rq->cmd);
+#endif
         runtime_fail("IPC control command not implemented");
     }
 }
@@ -209,7 +238,11 @@ static void control(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
 static void dispatch(IpcSession *s, uint32_t *m) {
     IpcRequest rq; const uint32_t *words; unsigned ndata;
     parse(m, &rq, &words, &ndata);
+#if defined(GAME_PSV)
+    if (getenv("PSV_IPC_DUMP") && rq.na + rq.nb) { fprintf(stderr, "[psv-ipc] raw %s:", s->name); for (unsigned i = 0; i < 20; i++) fprintf(stderr, " %08x", m[i]); fputc('\n', stderr); }
+#else
     if (getenv("TOTK_IPC_DUMP") && rq.na + rq.nb) { fprintf(stderr, "[totk-ipc] raw %s:", s->name); for (unsigned i = 0; i < 20; i++) fprintf(stderr, " %08x", m[i]); fputc('\n', stderr); }
+#endif
     IpcResponse rs; memset(&rs, 0, sizeof rs);
     if (rq.type == T_CLOSE || rq.type == T_TIPC_CLOSE) return;
     int tipc = rq.type >= T_TIPC_BASE;
@@ -222,10 +255,19 @@ static void dispatch(IpcSession *s, uint32_t *m) {
         uint8_t kind = payload[0], nin = payload[1]; uint16_t size; uint32_t id, h[4];
         memcpy(&size, payload + 2, 2); memcpy(&id, payload + 4, 4);
         if (kind == 2) { domain_close(s->domain, id); respond(m, 0, 1, &rs); return; }
+#if defined(GAME_PSV)
+        if (kind != 1 || size < 16 || payload + 16 + size > end) { fprintf(stderr, "[psv-ipc] %s: domain request type %u size %u\n", s->name, kind, size); runtime_fail("IPC bad domain request"); }
+        if (nin) { fprintf(stderr, "[psv-ipc] %s: domain request with %u input objects\n", s->name, nin); runtime_fail("IPC domain input objects not implemented"); }
+#else
         if (kind != 1 || size < 16 || payload + 16 + size > end) { fprintf(stderr, "[totk-ipc] %s: domain request type %u size %u\n", s->name, kind, size); runtime_fail("IPC bad domain request"); }
         if (nin) { fprintf(stderr, "[totk-ipc] %s: domain request with %u input objects\n", s->name, nin); runtime_fail("IPC domain input objects not implemented"); }
+#endif
         memcpy(h, payload + 16, 16);
+#if defined(GAME_PSV)
+        if (h[0] != CMIF_IN_MAGIC) { fprintf(stderr, "[psv-ipc] %s: bad CMIF magic %#x in a domain request\n", s->name, h[0]); runtime_fail("IPC bad CMIF header"); }
+#else
         if (h[0] != CMIF_IN_MAGIC) { fprintf(stderr, "[totk-ipc] %s: bad CMIF magic %#x in a domain request\n", s->name, h[0]); runtime_fail("IPC bad CMIF header"); }
+#endif
         IpcSession *target = domain_get(s->domain, id);
         rq.cmd = h[2]; rq.data = payload + 32; rq.data_size = size - 16u;
         target->handler(target, &rq, &rs);
@@ -243,10 +285,18 @@ static void dispatch(IpcSession *s, uint32_t *m) {
     else if (rq.type == T_REQUEST || rq.type == T_REQUEST_CTX || rq.type == T_CONTROL || rq.type == T_CONTROL_CTX) {
         const uint8_t *payload = (const uint8_t *)m + (((bytes - (const uint8_t *)m) + 15) & ~15);
         uint32_t h[4]; memcpy(h, payload, 16);
+#if defined(GAME_PSV)
+        if (h[0] != CMIF_IN_MAGIC) { fprintf(stderr, "[psv-ipc] %s: bad CMIF magic %#x (domain sessions are not implemented)\n", s->name, h[0]); runtime_fail("IPC bad CMIF header"); }
+#else
         if (h[0] != CMIF_IN_MAGIC) { fprintf(stderr, "[totk-ipc] %s: bad CMIF magic %#x (domain sessions are not implemented)\n", s->name, h[0]); runtime_fail("IPC bad CMIF header"); }
+#endif
         rq.cmd = h[2]; rq.data = payload + 16; rq.data_size = payload + 16 <= end ? (uint32_t)(end - payload - 16) : 0;
     } else {
+#if defined(GAME_PSV)
+        fprintf(stderr, "[psv-ipc] %s: message type %u at %p:", s->name, rq.type, (void *)m);
+#else
         fprintf(stderr, "[totk-ipc] %s: message type %u at %p:", s->name, rq.type, (void *)m);
+#endif
         for (unsigned i = 0; i < 16; i++) fprintf(stderr, " %08x", m[i]);
         fputc('\n', stderr); runtime_fail("IPC message type not implemented");
     }
@@ -265,9 +315,17 @@ static void sm(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
         const Service *found = NULL;
         for (unsigned i = 0; i < nservices; i++) if (!strcmp(services[i].name, name)) found = &services[i];
         pthread_mutex_unlock(&registry);
+#if defined(GAME_PSV)
+        if (!found) { fprintf(stderr, "[psv-ipc] sm: service \"%s\" not implemented\n", name); runtime_trace_guest(trace_fp, trace_lr); runtime_fail("IPC service not implemented"); }
+#else
         if (!found) { fprintf(stderr, "[totk-ipc] sm: service \"%s\" not implemented\n", name); runtime_trace_guest(trace_fp, trace_lr); runtime_fail("IPC service not implemented"); }
+#endif
         rs->move[rs->nmove++] = runtime_ipc_new_session(found->name, found->handler, found->open ? found->open() : NULL, found->close);
+#if defined(GAME_PSV)
+        fprintf(stderr, "[psv-ipc] opened service %s\n", found->name);
+#else
         fprintf(stderr, "[totk-ipc] opened service %s\n", found->name);
+#endif
         return;
     }
     default: ipc_unimplemented(s, rq);
@@ -279,7 +337,11 @@ int runtime_ipc_svc(unsigned num, uint64_t *r) {
     switch (num) {
     case 0x1f: {                                             /* ConnectToNamedPort(x1 name) -> w1 */
         char name[13] = {0}; memcpy(name, (const void *)(uintptr_t)r[1], 12);
+#if defined(GAME_PSV)
+        if (strcmp(name, "sm:")) { fprintf(stderr, "[psv-ipc] named port \"%s\"\n", name); runtime_fail("IPC named port not implemented"); }
+#else
         if (strcmp(name, "sm:")) { fprintf(stderr, "[totk-ipc] named port \"%s\"\n", name); runtime_fail("IPC named port not implemented"); }
+#endif
         r[0] = 0; r[1] = runtime_ipc_new_session("sm:", sm, NULL, NULL); return 1;
     }
     case 0x21: case 0x22: {                                  /* SendSyncRequest(w0) / WithUserBuffer(x0, x1, w2) */

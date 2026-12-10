@@ -99,6 +99,9 @@ typedef void (*NVNT_nvnTexturePoolRegisterImage)(const NVNtexturePool*, int, con
 typedef const NVNmemoryPool* (*NVNT_nvnTexturePoolGetMemoryPool)(const NVNtexturePool*);
 typedef ptrdiff_t (*NVNT_nvnTexturePoolGetMemoryOffset)(const NVNtexturePool*);
 typedef int (*NVNT_nvnTexturePoolGetSize)(const NVNtexturePool*);
+#if defined(GAME_PLA)
+typedef void (*NVNT_nvnQueueBuilderSetQueuePriority)(NVNqueueBuilder*, int);
+#endif
 typedef NVNboolean (*NVNT_nvnSamplerPoolInitialize)(NVNsamplerPool*, const NVNmemoryPool*, ptrdiff_t, int);
 typedef void (*NVNT_nvnSamplerPoolSetDebugLabel)(NVNsamplerPool*, const char*);
 typedef void (*NVNT_nvnSamplerPoolFinalize)(NVNsamplerPool*);

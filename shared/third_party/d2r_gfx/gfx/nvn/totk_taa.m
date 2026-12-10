@@ -9,16 +9,23 @@
 //  - Motion vectors: from the camera only, as for frame interpolation (totk_mfx.m): the G-buffer depth reprojected with
 //    this and the previous frame's view-projection. What moves on its own (Link, enemies) gets the camera's motion;
 //    MetalFX rejects what does not match, at the cost of less smoothing there.
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+//  - Reset: the first frame, a size change and a camera cut (more than 8 units or 25 degrees in one frame).
+#else
 //  - Reset: the first frame, a size change and a camera cut (odyssey_mfx_cut, as frame interpolation: Odyssey's
 //    positions are centimetres, more than 800 or 25 degrees in one frame).
 //  - Odyssey: the compose draw is 1068aa25 (TAA_COMPOSE, nvn_obj.h), the camera comes from odyssey_mfx_camera.
+#endif
 #import <MetalFX/MetalFX.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+#else
 #include "odyssey_mfx.h"
+#endif
 #include "totk_taa.h"
 
 #define TLOG(...) do { fprintf(stderr, "[dm] [nvn-mtl] [taa] " __VA_ARGS__); fputc('\n', stderr); } while (0)
@@ -69,10 +76,13 @@ void taa_toggle(void) {
     int on = !taa_enabled();
     atomic_store(&g_on, on);
     TLOG("key 5: temporal anti-aliasing %s", on ? "on" : "off");
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+#else
 }
 void taa_set(int on) {
     atomic_store(&g_on, on != 0);
     TLOG("settings: temporal anti-aliasing %s", on ? "on" : "off");
+#endif
 }
 int taa_active(void) { return g.active; }
 int taa_ready(void) { return g.active && !g.failed && g.frame >= g.retry_at && g.depth && g.cam_ok; }
@@ -190,9 +200,17 @@ static int inv4(const double a_[16], double r[16]) {
 static void mul4(const double a[16], const double b[16], double r[16]) {
     for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { double s = 0; for (int k = 0; k < 4; k++) s += a[i * 4 + k] * b[k * 4 + j]; r[i * 4 + j] = s; }
 }
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+static int camera_cut(void) {
+    double dx = g.cam[47] - g.prev[47], dy = g.cam[51] - g.prev[51], dz = g.cam[55] - g.prev[55];
+    double f = g.cam[8] * g.prev[8] + g.cam[9] * g.prev[9] + g.cam[10] * g.prev[10];   // view z axes
+    return sqrt(dx * dx + dy * dy + dz * dz) > 8.0 || f < cos(25.0 * M_PI / 180.0);
+}
+#else
 /* TOTK's 8 units are metres there; Odyssey's are centimetres, where 8 is ordinary camera follow motion: the first 30 s
    after Resume reset the history 124 times with 8, 3 times with this cut (the one frame interpolation uses). */
 static int camera_cut(void) { return odyssey_mfx_cut(g.cam, g.prev); }
+#endif
 
 id<MTLTexture> taa_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src) {
     if (!g.active || g.frame < g.retry_at || !cb || !src || src.textureType != MTLTextureType2D) return nil;

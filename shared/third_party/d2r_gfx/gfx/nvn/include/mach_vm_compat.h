@@ -28,6 +28,8 @@ static inline kern_return_t mach_vm_region(vm_map_t t, mach_vm_address_t *a, mac
     kern_return_t kr = vm_region_64(t, &v, &n, flavor, info, cnt, obj);
     *a = v; *s = n; return kr;
 }
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 #else
 #if defined(GAME_KIRBY)
@@ -38,6 +40,7 @@ static inline kern_return_t mach_vm_region_recurse(vm_map_t t, mach_vm_address_t
     kern_return_t kr = vm_region_recurse_64(t, &v, &n, depth, info, cnt);
     *a = v; *s = n; return kr;
 }
+#endif
 #endif
 #endif
 static inline kern_return_t mach_vm_remap(vm_map_t t, mach_vm_address_t *a, mach_vm_size_t s, mach_vm_offset_t mask, int f,

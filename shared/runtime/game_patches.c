@@ -1,3 +1,1466 @@
+#if defined(GAME_OT0)
+#include "game_patches.h"
+#include "game_version.h"
+#include <libkern/OSCacheControl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Bayonetta 3: the player's 1.2.0 exefs patches (60 fps, 900p, LOD, film grain), applied to main after relocation and
+   before its text is sealed. scripts/prepare_patches.py turns each .pchtxt into patches/<version>/<slug>.tsv ("offset new orig",
+   hex), already checked against the original image and the rewrite; here every site is checked again against the loaded
+   bytes, and a mismatch stops the start (a wrong version or a rewritten word must never be patched).
+   OT0_PATCHES=<slug>,<slug>,... picks them (the launcher sets it from the settings; unset or empty: none). */
+static int hexbytes(const char *s, uint8_t *out, size_t cap, size_t *n) {
+    size_t k = 0;
+    for (; s[0] && s[1] && s[0] != '\t' && s[0] != '\n'; s += 2) {
+        unsigned v; if (k == cap || sscanf(s, "%2x", &v) != 1) return 0;
+        out[k++] = (uint8_t)v;
+    }
+    *n = k; return k > 0;
+}
+static void apply_file(Module *m, const char *slug) {
+    char path[512]; snprintf(path, sizeof path, "patches/" TOTK_GAME_DIR "/%s.tsv", slug);
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "[ot0] patch %s: %s missing (scripts/prepare_patches.py)\n", slug, path); runtime_fail("game patch table missing"); }
+    char line[4096]; unsigned applied = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        uint64_t off = strtoull(line, NULL, 0); char *a = strchr(line, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        uint8_t now[1024], was[1024]; size_t nn, nw;
+        if (!a || !b || !hexbytes(a + 1, now, sizeof now, &nn) || !hexbytes(b + 1, was, sizeof was, &nw) || nn != nw)
+            runtime_fail("malformed game patch table");
+        if (off + nn > m->text_end && off < m->ro_off) runtime_fail("game patch in the rewrite area");
+        if (off + nn > m->file_size) runtime_fail("game patch beyond main");
+        if (memcmp(m->base + off, was, nw)) { fprintf(stderr, "[ot0] patch %s at main+%#llx: original bytes differ\n", slug, (unsigned long long)off); runtime_fail("game patch does not match this game version"); }
+        memcpy(m->base + off, now, nn); sys_icache_invalidate(m->base + off, nn); applied++;
+    }
+    fclose(f);
+    fprintf(stderr, "[ot0] game patch %s: %u sites\n", slug, applied);
+}
+static void max_fps_patch(Module *m) {
+    const char *e = getenv("OT0_MAX_FPS");
+    int fps = e && *e ? atoi(e) : 30;
+    if (fps < 30 || fps > 240) runtime_fail("OT0_MAX_FPS must be 30 to 240");
+    if (fps == 30) { fprintf(stderr, "[ot0] frame rate cap: the game's own (30)\n"); return; }
+    const uint64_t off = GAME_MAX_TICK_RATE;
+    const uint32_t was[3] = {0xa9bf7bfd, 0x910003fd, 0x941b35ae};
+    union { float f; uint32_t u; } v = {.f = (float)fps};
+    const uint32_t now[3] = {0x52a00008 | (v.u >> 16) << 5, 0x1e270100, 0xd65f03c0};
+    if (memcmp(m->base + off, was, sizeof was)) runtime_fail("frame rate patch does not match this game version");
+    memcpy(m->base + off, now, sizeof now); sys_icache_invalidate(m->base + off, sizeof now);
+    fprintf(stderr, "[ot0] frame rate cap: %d (UGameEngine::GetMaxTickRate at main+%#llx)\n", fps, (unsigned long long)off);
+}
+void runtime_game_patches(Module *main_module) {
+    max_fps_patch(main_module);
+    const char *list = getenv("OT0_PATCHES");
+    if (!list || !*list) { fprintf(stderr, "[ot0] game patches: none (OT0_PATCHES)\n"); return; }
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list);
+    for (char *save = NULL, *s = strtok_r(buf, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
+        for (const char *c = s; *c; c++) if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) runtime_fail("OT0_PATCHES: bad patch name");
+        apply_file(main_module, s);
+    }
+}
+
+/* The TotK host hooks the shared graphics layer and the input keys call keep their names and answer "off". */
+void runtime_frame_step_pin(double ms) { (void)ms; }
+void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+int runtime_output_mode_cycle(void) { return 0; }
+int runtime_aspect_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_XC3)
+#include "game_patches.h"
+#include "game_version.h"
+#include <libkern/OSCacheControl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The player's exefs patches for this game version, applied to main after relocation and before its text is sealed. scripts/prepare_patches.py turns each .pchtxt into patches/<version>/<slug>.tsv ("offset new orig",
+   hex), already checked against the original image and the rewrite; here every site is checked again against the loaded
+   bytes, and a mismatch stops the start (a wrong version or a rewritten word must never be patched).
+   XC3_PATCHES=<slug>,<slug>,... picks them (the launcher sets it from the settings; unset or empty: none). */
+static int hexbytes(const char *s, uint8_t *out, size_t cap, size_t *n) {
+    size_t k = 0;
+    for (; s[0] && s[1] && s[0] != '\t' && s[0] != '\n'; s += 2) {
+        unsigned v; if (k == cap || sscanf(s, "%2x", &v) != 1) return 0;
+        out[k++] = (uint8_t)v;
+    }
+    *n = k; return k > 0;
+}
+static void apply_file(Module *m, const char *slug) {
+    char path[512]; snprintf(path, sizeof path, "patches/" TOTK_GAME_DIR "/%s.tsv", slug);
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "[xc3] patch %s: %s missing (scripts/prepare_patches.py)\n", slug, path); runtime_fail("game patch table missing"); }
+    char line[4096]; unsigned applied = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        uint64_t off = strtoull(line, NULL, 0); char *a = strchr(line, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        uint8_t now[1024], was[1024]; size_t nn, nw;
+        if (!a || !b || !hexbytes(a + 1, now, sizeof now, &nn) || !hexbytes(b + 1, was, sizeof was, &nw) || nn != nw)
+            runtime_fail("malformed game patch table");
+        if (off + nn > m->text_end && off < m->ro_off) runtime_fail("game patch in the rewrite area");
+        if (off + nn > m->file_size) runtime_fail("game patch beyond main");
+        if (memcmp(m->base + off, was, nw)) { fprintf(stderr, "[xc3] patch %s at main+%#llx: original bytes differ\n", slug, (unsigned long long)off); runtime_fail("game patch does not match this game version"); }
+        memcpy(m->base + off, now, nn); sys_icache_invalidate(m->base + off, nn); applied++;
+    }
+    fclose(f);
+    fprintf(stderr, "[xc3] game patch %s: %u sites\n", slug, applied);
+}
+/* Render scale (stage 13; 2.2.1 only, sites in game_version.h): "original" keeps the game's scene at half the output
+   size (960x544 of 1920x1080), "full" draws it at the output size, "2k" at 1.328 times it (2552x1440; the game scales it
+   down to its 1920x1080 output). XC3_RENDER_SCALE=original|full|2k decides first, then render-scale.txt next to
+   controls.txt (the settings panel writes it); the default is original. Read once at start, since the game sets its
+   scale only when its renderer starts. Above 1.33 the GPU fails (2.0, 3840x2160: Metal stops taking the game's work). */
+static const struct { const char *word; uint16_t upper; } render_scales[] = {{"original", 0}, {"full", 0x3f80}, {"2k", 0x3faa}};
+static int render_scale_choice = -1;   /* -1 not read yet, else an index of render_scales */
+int runtime_render_scale_offered(void) {
+#ifdef XC3_RENDER_SCALE_SITES
+    return 1;
+#else
+    return 0;
+#endif
+}
+int runtime_render_scale_saved(void) {
+    char word[32] = {0}; const char *e = getenv("XC3_RENDER_SCALE");
+    if (e && *e) snprintf(word, sizeof word, "%s", e);
+    else if (!runtime_setting_word("render-scale.txt", word, sizeof word)) return 0;
+    word[strcspn(word, " \t\r\n")] = 0;
+    for (int i = 0; i < (int)(sizeof render_scales / sizeof *render_scales); i++) if (!strcmp(word, render_scales[i].word)) return i;
+    fprintf(stderr, "[xc3] render scale '%s' not known; original kept\n", word);
+    return 0;
+}
+void runtime_render_scale_save(int choice) {
+    if (choice >= 0 && choice < (int)(sizeof render_scales / sizeof *render_scales))
+        runtime_setting_save("render-scale.txt", render_scales[choice].word, "render resolution");
+}
+int runtime_render_scale(void) { return render_scale_choice > 0 ? render_scale_choice : 0; }
+static void render_scale_apply(Module *m) {
+    render_scale_choice = runtime_render_scale_offered() ? runtime_render_scale_saved() : 0;
+    if (!render_scale_choice) { fprintf(stderr, "[xc3] render scale: original\n"); return; }
+#ifndef XC3_RENDER_SCALE_SITES
+    (void)m;
+#else
+    static const struct { uint64_t off; uint32_t was, upper; } sites[] = XC3_RENDER_SCALE_SITES;
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
+        uint32_t w; memcpy(&w, m->base + sites[i].off, 4);
+        if (sites[i].off + 4 > m->text_end || w != sites[i].was) {
+            fprintf(stderr, "[xc3] render scale at main+%#llx: %08x, not %08x\n", (unsigned long long)sites[i].off, w, sites[i].was);
+            runtime_fail("render scale patch does not match this game version");
+        }
+    }
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
+        uint32_t imm = sites[i].upper ? render_scales[render_scale_choice].upper : 0;
+        uint32_t now = (sites[i].was & ~(0xffffu << 5)) | imm << 5;   /* mov/movk: imm16 in bits 5-20 */
+        memcpy(m->base + sites[i].off, &now, 4); sys_icache_invalidate(m->base + sites[i].off, 4);
+    }
+    fprintf(stderr, "[xc3] render scale: %s (%u sites)\n", render_scales[render_scale_choice].word, (unsigned)(sizeof sites / sizeof *sites));
+#endif
+}
+
+/* Frame wait (stage 14; 2.2.1, site in game_version.h): the game's frame limiter spins on the clock for the rest of each frame
+   (one core busy, about 76,000 clock reads a second). The clock gate (loader.c runtime_dispatch) sleeps 0.2 ms before answering
+   a read made from that loop, so the wait ends at most that much later and the core is free meanwhile. XC3_FRAME_WAIT=0 spins
+   as the game does. */
+uintptr_t runtime_frame_wait_ret;
+static void frame_wait_apply(Module *m) {
+#ifdef XC3_FRAME_WAIT_SITE
+    const char *e = getenv("XC3_FRAME_WAIT");
+    if (e && !strcmp(e, "0")) { fprintf(stderr, "[xc3] frame wait: spins (XC3_FRAME_WAIT=0)\n"); return; }
+    static const struct { uint64_t off; uint32_t was; } site = XC3_FRAME_WAIT_SITE;
+    uint32_t w; memcpy(&w, m->base + site.off, 4);
+    if (site.off + 4 > m->text_end || w != site.was) {
+        fprintf(stderr, "[xc3] frame wait at main+%#llx: %08x, not %08x\n", (unsigned long long)site.off, w, site.was);
+        runtime_fail("frame wait site does not match this game version");
+    }
+    runtime_frame_wait_ret = (uintptr_t)m->base + site.off;
+    fprintf(stderr, "[xc3] frame wait: sleeps between clock reads\n");
+#else
+    (void)m;
+#endif
+}
+
+void runtime_game_patches(Module *main_module) {
+    render_scale_apply(main_module);
+    frame_wait_apply(main_module);
+    const char *list = getenv("XC3_PATCHES");
+    if (!list || !*list) { fprintf(stderr, "[xc3] game patches: none (XC3_PATCHES)\n"); return; }
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list);
+    for (char *save = NULL, *s = strtok_r(buf, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
+        for (const char *c = s; *c; c++) if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) runtime_fail("XC3_PATCHES: bad patch name");
+        apply_file(main_module, s);
+    }
+}
+
+/* The TotK host hooks the shared graphics layer and the input keys call keep their names and answer "off". */
+void runtime_frame_step_pin(double ms) { (void)ms; }
+void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+int runtime_output_mode_cycle(void) { return 0; }
+int runtime_aspect_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_PSV)
+#include <math.h>
+#include <TargetConditionals.h>
+#include "game_patches.h"
+#include "game_version.h"
+#include <libkern/OSCacheControl.h>
+#include <signal.h>
+#include <unistd.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The player's exefs patches for this game version, applied to main after relocation and before its text is sealed. scripts/prepare_patches.py turns each .pchtxt into patches/<version>/<slug>.tsv ("offset new orig",
+   hex), already checked against the original image and the rewrite; here every site is checked again against the loaded
+   bytes, and a mismatch stops the start (a wrong version or a rewritten word must never be patched).
+   PSV_PATCHES=<slug>,<slug>,... picks them (the launcher sets it from the settings; unset or empty: none). */
+static int hexbytes(const char *s, uint8_t *out, size_t cap, size_t *n) {
+    size_t k = 0;
+    for (; s[0] && s[1] && s[0] != '\t' && s[0] != '\n'; s += 2) {
+        unsigned v; if (k == cap || sscanf(s, "%2x", &v) != 1) return 0;
+        out[k++] = (uint8_t)v;
+    }
+    *n = k; return k > 0;
+}
+static void apply_file(Module *m, const char *slug) {
+    char path[512]; snprintf(path, sizeof path, "patches/" PSV_GAME_DIR "/%s.tsv", slug);
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "[psv] patch %s: %s missing (scripts/prepare_patches.py)\n", slug, path); runtime_fail("game patch table missing"); }
+    char line[4096]; unsigned applied = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        uint64_t off = strtoull(line, NULL, 0); char *a = strchr(line, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        uint8_t now[1024], was[1024]; size_t nn, nw;
+        if (!a || !b || !hexbytes(a + 1, now, sizeof now, &nn) || !hexbytes(b + 1, was, sizeof was, &nw) || nn != nw)
+            runtime_fail("malformed game patch table");
+        if (off + nn > m->text_end && off < m->ro_off) runtime_fail("game patch in the rewrite area");
+        if (off + nn > m->file_size) runtime_fail("game patch beyond main");
+        if (memcmp(m->base + off, was, nw)) { fprintf(stderr, "[psv] patch %s at main+%#llx: original bytes differ\n", slug, (unsigned long long)off); runtime_fail("game patch does not match this game version"); }
+        memcpy(m->base + off, now, nn); sys_icache_invalidate(m->base + off, nn); applied++;
+    }
+    fclose(f);
+    fprintf(stderr, "[psv] game patch %s: %u sites\n", slug, applied);
+}
+/* Frame step (2026-10-30). The frame function (main+0x2b79f60) advances the game clocks by one fixed entry of the
+   frame-duration table (16.7, 33.3, 50, 66.7, 83.3 ms), 33.3 ms in the 30 fps mode, whatever the frame took: at a 60 fps
+   lock animations ran twice as fast, at 90 three times. The two clock-advance functions now read a table of ours in the
+   page after main (the earlier port keeps its frame step there too), filled with the measured present interval (average of the last 10).
+   The game's own table stays as it is on purpose: three other sites divide the clock by it to get a time scale (battle
+   animations, catching, the Pokédex). Pointing those at the measured time too made that scale always 1, so battles ran
+   fast and dropped their animations. Until the first samples the copy holds the game's values. */
+static _Atomic int64_t *frame_table;
+static int64_t frame_table_orig[8];
+static int frame_mode60;   /* the game runs its 60 fps mode (frame_mode_keep) */
+static _Atomic int64_t *scale_table;   /* the time-scale readers' table (data + 0x40) */
+static _Atomic int64_t *ui_scale_table;   /* the second reader's table (data + 0xa0) */
+static _Atomic uint32_t pinned_step_us;
+static uint64_t last_present_ns;
+static double frame_samples[10];   /* 10, not the earlier port's 5: steadier at 90-120 fps, still under 0.1 s */
+static unsigned frame_sample_count, frame_sample_next;
+static uint32_t adrp(unsigned reg, uint64_t pc, uint64_t target) {
+    int64_t pages = (int64_t)(target >> 12) - (int64_t)(pc >> 12);
+    if (pages < -(1 << 20) || pages >= (1 << 20)) runtime_fail("frame step table outside ADRP range");
+    uint32_t imm = (uint32_t)pages & 0x1fffff;
+    return 0x90000000 | ((imm & 3) << 29) | ((imm >> 2) << 5) | reg;
+}
+static uint32_t branch(uint64_t from, uint64_t to);
+/* PSV_TEST_NS=<ns>: the fixed step the frame step tests give (default 33333334, 1/30 s) */
+static int64_t test_step_ns(void) { const char *e = getenv("PSV_TEST_NS"); return e && *e ? strtoll(e, NULL, 10) : 33333334; }
+static void patch_frame_step(Module *m) {
+    /* On by default again (2026-10-30): the GPU address faults first blamed on it also came without it, at one spot in the
+       western grassland (5 of 5 runs) and once in 3 runs elsewhere; 3 runs at 60 fps with it, 2 clean. */
+    const char *mode = getenv("PSV_FRAME_STEP");   /* "game": the game's fixed table (comparison runs) */
+    if (mode && !strcmp(mode, "game")) { fprintf(stderr, "[psv] frame step: the game's own table (PSV_FRAME_STEP=game)\n"); return; }
+    uint64_t data = (m->file_size - m->image_off + 0x3fff) & ~0x3fffULL;
+    if (data + 0x4000 != m->size) runtime_fail("frame step: no data page after main");
+    for (unsigned i = 0; i < 64; i++) if (m->base[data + i]) runtime_fail("frame step: data page after main in use");
+    static const int64_t want[5] = {16666667, 33333334, 50000000, 66666667, 83333334};
+    /* adrp x8, table GOT page; ldr x8, [x8, #0xbc0]  ->  adrp x8, our page; add x8, x8, #0 */
+    static const struct { uint64_t off; uint32_t adrp, ldr; } sites[] = PSV_FRAME_ADVANCE_SITES;
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
+        uint32_t w[2]; memcpy(w, m->base + sites[i].off, 8);
+        if (w[0] != sites[i].adrp || w[1] != sites[i].ldr) runtime_fail("frame step: clock-advance instructions differ");
+    }
+    frame_table = (_Atomic int64_t *)(void *)(m->base + data);
+    memcpy(frame_table_orig, want, sizeof want);
+    for (int k = 0; k < 5; k++) atomic_store(&frame_table[k], want[k]);
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
+        /* PSV_FRAME_SPLIT=<n> (test): clock-advance site n reads a table of exact 1/30 s at data + 0x180 */
+        const char *sp = getenv("PSV_FRAME_SPLIT"); int split = sp && (unsigned)atoi(sp) == i;
+        uint32_t w[2] = {adrp(8, (uintptr_t)m->base + sites[i].off, (uintptr_t)m->base + data), split ? 0x91060108 : 0x91000108};
+        if (split) { _Atomic int64_t *t = (_Atomic int64_t *)(void *)(m->base + data + 0x180); for (int k = 0; k < 5; k++) atomic_store(&t[k], test_step_ns());
+            fprintf(stderr, "[psv] frame step test: clock-advance site %u (main+%#llx) gets exactly 1/30 s\n", i, (unsigned long long)sites[i].off); }
+        memcpy(m->base + sites[i].off, w, 8); sys_icache_invalidate(m->base + sites[i].off, 8);
+        /* PSV_FRAME_SPLIT_SLOT=<n> (test): at site 0 only time slot n (x1) reads the exact 1/30 s table at data + 0x180 */
+        const char *ss_ = getenv("PSV_FRAME_SPLIT_SLOT");
+        if (i == 0 && ss_) { unsigned n = (unsigned)atoi(ss_); const uint64_t c = 0x343fea0, site = sites[i].off;
+            for (uint64_t k = c; k < c + 24; k++) if (m->base[k]) runtime_fail("frame split slot: text padding in use");
+            _Atomic int64_t *t = (_Atomic int64_t *)(void *)(m->base + data + 0x180); for (int k = 0; k < 5; k++) atomic_store(&t[k], test_step_ns());
+            /* C: adrp x8, data; add x8, x8, #0; cmp x1, #n; b.ne +8; add x8, x8, #0x180; b site + 8 */
+            uint32_t st[6] = {adrp(8, (uintptr_t)m->base + c, (uintptr_t)m->base + data), 0x91000108, 0xf100003f | (n << 10), 0x54000041, 0x91060108, branch(c + 20, site + 8)};
+            memcpy(m->base + c, st, sizeof st); uint32_t b2[2] = {branch(site, c), 0xd503201f}; memcpy(m->base + site, b2, 8);
+            sys_icache_invalidate(m->base + c, sizeof st); sys_icache_invalidate(m->base + site, 8);
+            fprintf(stderr, "[psv] frame step test: clock 0 time slot %u gets exactly 1/30 s\n", n); }
+    }
+    /* The time-scale readers (60 fps mode, 2026-10-31): they divide the clock by table[index] with the index the object got
+       when it was made. Effects made in the 30 fps mode (index 1) ran at half speed and in steps once the 60 fps mode was on
+       (the Tera shine, Psystrike). Their table at data + 0x40 holds the current mode's frame in every entry (frame_mode_keep). */
+    static const struct { uint64_t adrp_off; uint32_t adrp; uint64_t ldr_off; } ss[] = PSV_FRAME_SCALE_SITES;
+    for (unsigned i = 0; i < sizeof ss / sizeof *ss; i++) {
+        uint32_t a, l; memcpy(&a, m->base + ss[i].adrp_off, 4); memcpy(&l, m->base + ss[i].ldr_off, 4);
+        if (a != ss[i].adrp || l != 0xf945e108) runtime_fail("frame step: time-scale instructions differ");
+    }
+    scale_table = (_Atomic int64_t *)(void *)(m->base + data + 0x40);
+    for (int k = 0; k < 5; k++) atomic_store(&scale_table[k], want[k]);
+    /* The second reader (main+0xd96428, global index: the Pokédex registration, menus, battle animations) keeps 1/30 s in the
+       60 fps mode (2026-11-02): its scale is then 0.5 per 60 fps frame, as the community "Dynamic FPS" mod sets it (30 / fps).
+       With the mode's frame it was 1, and the Pokédex book spun twice as fast. PSV_UI_SCALE=0: the mode's frame as before. */
+    const char *u = getenv("PSV_UI_SCALE");
+    if (!(u && !strcmp(u, "0"))) { ui_scale_table = (_Atomic int64_t *)(void *)(m->base + data + 0xa0); for (int k = 0; k < 5; k++) atomic_store(&ui_scale_table[k], want[k]); }
+    for (unsigned i = 0; i < sizeof ss / sizeof *ss; i++) {
+        /* add x8, x8, #0x40, or #0xa0 for the second reader (its own table, ui_scale_table) */
+        uint32_t a = adrp(8, (uintptr_t)m->base + ss[i].adrp_off, (uintptr_t)m->base + data), l = i == 1 && ui_scale_table ? 0x91028108 : 0x91010108;
+        memcpy(m->base + ss[i].adrp_off, &a, 4); memcpy(m->base + ss[i].ldr_off, &l, 4);
+        sys_icache_invalidate(m->base + ss[i].adrp_off, 4); sys_icache_invalidate(m->base + ss[i].ldr_off, 4);
+    }
+    fprintf(stderr, "[psv] frame step: clocks follow the real frame time (2 guarded sites); time scales divide by the mode's frame (3 guarded sites)\n");
+    /* PSV_SLOT_READERS=<hex>,<hex>,... (test): each listed reader of a time slot's delta (ldr d|x, [x0, #8] right after the slot
+       call) loads exactly 1/30 s from data + 0x180 instead, through a 3-instruction stub (adrp base, data; ldr Rt, [base, #0x180];
+       b back). The base is x0 for a float load (free there) and Rt itself for an integer load. */
+    const char *rl = getenv("PSV_SLOT_READERS");
+    if (rl && *rl) { char buf[512]; snprintf(buf, sizeof buf, "%s", rl); unsigned k = 0;
+        _Atomic int64_t *t = (_Atomic int64_t *)(void *)(m->base + data + 0x180); for (int j = 0; j < 5; j++) atomic_store(&t[j], test_step_ns());
+        for (char *sv = NULL, *tok = strtok_r(buf, ",", &sv); tok && k < 16; tok = strtok_r(NULL, ",", &sv), k++) {
+            uint64_t site = strtoull(tok, NULL, 16), c = 0x343fec0 + 16 * k; uint32_t w; memcpy(&w, m->base + site, 4);
+            int fp = (w & 0xffc00000) == 0xfd400000, gp = (w & 0xffc00000) == 0xf9400000;
+            if ((!fp && !gp) || ((w >> 5) & 31) != 0 || ((w >> 10) & 0xfff) != 1) runtime_fail("slot readers: not ldr Rt, [x0, #8]");
+            for (uint64_t q = c; q < c + 12; q++) if (m->base[q]) runtime_fail("slot readers: text padding in use");
+            unsigned rt = w & 31, base = fp ? 0 : rt;
+            uint32_t st[3] = {adrp(base, (uintptr_t)m->base + c, (uintptr_t)m->base + data), (w & 0xffc00000) | (0x30u << 10) | (base << 5) | rt, branch(c + 8, site + 4)};
+            memcpy(m->base + c, st, sizeof st); uint32_t b = branch(site, c); memcpy(m->base + site, &b, 4);
+            sys_icache_invalidate(m->base + c, sizeof st); sys_icache_invalidate(m->base + site, 4);
+            fprintf(stderr, "[psv] slot reader test: main+%#llx reads exactly 1/30 s\n", (unsigned long long)site); } }
+}
+/* The fixed-step clock (2026-11-02, after the community "Dynamic FPS" 4.0.0 mod by Fl4sh9174, which fixes the indoor stutter the
+   same way). At main+0xb92784 a system reads clock 2's frame delta and advances in whole 1/30 s steps: in the 60 fps mode it
+   stepped every second frame, and the room camera, which follows it, moved every second frame (jerky walking indoors). In the
+   60 fps mode it now gets 1/30 s every frame. As in the mod, the game's own delta stays in state 2 of the manager whose state
+   setter is main+0x29364c8 (0 indoors, outdoors and in battles). Two stubs in the free end of the text page:
+     main+0x2936584  csel w8, w20, wzr, lo   -> b A;  A: csel; adrp x9, data; str w8, [x9, #0x88]; b back      (state copy)
+     main+0xb92784   ldr x1, [x8, #8]        -> b B;  B: adrp x1, data; ldr w1, [x1, #0x88]; cmp w1, #2; b.eq own;
+                     adrp x1, data; ldr x1, [x1, #0x80]; cbnz x1, back; own: ldr x1, [x8, #8]; back: b site + 4
+   data + 0x80 holds 1/30 s in the 60 fps mode and 0 (the game's delta) otherwise. PSV_FIXED_STEP=0 leaves both sites alone.
+   The site is in a Lua binding (main+0xb926f0), and the scripts step in whole 1/30 s of this delta: with it they step every
+   60 fps frame, so scripted fixed-step motion runs twice as fast (the ride jump, patch_jump). The exact fix is a 1/60 s script step. */
+static _Atomic int64_t *fixed_step;
+static uint32_t branch(uint64_t from, uint64_t to) { return 0x14000000 | (uint32_t)(((int64_t)(to - from) >> 2) & 0x3ffffff); }
+static void patch_fixed_step(Module *m) {
+    const char *e = getenv("PSV_FIXED_STEP"); if (e && !strcmp(e, "0")) return;
+    const uint64_t use = 0xb92784, set = 0x2936584, a = 0x343ffb0, b = 0x343ffc0;
+    uint64_t data = (m->file_size - m->image_off + 0x3fff) & ~0x3fffULL; uintptr_t mb = (uintptr_t)m->base;
+    uint32_t w1, w2; memcpy(&w1, m->base + use, 4); memcpy(&w2, m->base + set, 4);
+    if (w1 != 0xf9400501 || w2 != 0x1a9f3288 || m->text_end > a || ((m->text_end + 0x3fff) & ~0x3fffULL) < b + 32) runtime_fail("fixed step: sites or text padding differ");
+    for (uint64_t k = a; k < b + 32; k++) if (m->base[k]) runtime_fail("fixed step: text padding in use");
+    uint32_t sa[4] = {0x1a9f3288, adrp(9, mb + a + 4, mb + data), 0xb9008928, branch(a + 12, set + 4)};
+    uint32_t sb[8] = {adrp(1, mb + b, mb + data), 0xb9408821, 0x7100083f, 0x54000080, adrp(1, mb + b + 16, mb + data), 0xf9404021, 0xb5000041, 0xf9400501};
+    uint32_t back = branch(b + 32, use + 4);
+    memcpy(m->base + a, sa, sizeof sa); memcpy(m->base + b, sb, sizeof sb); memcpy(m->base + b + 32, &back, 4);
+    w1 = branch(use, b); w2 = branch(set, a); memcpy(m->base + use, &w1, 4); memcpy(m->base + set, &w2, 4);
+    sys_icache_invalidate(m->base + a, b + 36 - a); sys_icache_invalidate(m->base + use, 4); sys_icache_invalidate(m->base + set, 4);
+    fixed_step = (_Atomic int64_t *)(void *)(m->base + data + 0x80);
+    fprintf(stderr, "[psv] fixed step: clock 2 steps by 1/30 s in the 60 fps mode (PSV_FIXED_STEP=0 turns it off)\n");
+}
+/* Jump height (2026-11-03, after the same mod). At main+0xcce37c the game stores the ride's speed, which a Lua script sets per
+   script step (binding main+0x19776c0: 8.51 up at the jump, then 0.633 less per step). With the fixed step the script steps
+   every 60 fps frame, and the jump was half as high and half as long. As in the mod, the stored copy's upward part (y >= 0)
+   is scaled by fps / 30 * 0.978, capped at 1.95 (so 1.95 at 60 fps), and clamped to 20.5. data + 0xd0 holds the scale and data + 0xd4 the clamp: 1 and
+   infinity in the 30 fps mode, the original store. A stub in the free end of the text page:
+     main+0xcce37c  str q0, [x19, #0x510]  -> b C;  C: adrp x8, data; ldr s1, [x8, #0xd0]; mov v2.s[0], v0.s[1]; fmul s3, s2, s1;
+                    fcmp s2, #0.0; fcsel s2, s3, s2, ge; ldr s4, [x8, #0xd4]; fmin s2, s2, s4; mov v0.s[1], v2.s[0];
+                    str q0, [x19, #0x510]; b site + 4
+   x8 and v1-v4 are free there: the next instructions load x8 and call through it. PSV_JUMP_SCALE=0 leaves the site alone. */
+static _Atomic float *jump_scale;
+static void patch_jump(Module *m) {
+    const char *e = getenv("PSV_JUMP_SCALE"); if (e && !strcmp(e, "0")) return;
+    const uint64_t site = 0xcce37c, c = 0x343ff80;
+    uint64_t data = (m->file_size - m->image_off + 0x3fff) & ~0x3fffULL; uintptr_t mb = (uintptr_t)m->base;
+    uint32_t w; memcpy(&w, m->base + site, 4);
+    if (w != 0x3d814660 || m->text_end > c) runtime_fail("jump scale: site or text padding differ");
+    for (uint64_t k = c; k < c + 44; k++) if (m->base[k]) runtime_fail("jump scale: text padding in use");
+    uint32_t sc[11] = {adrp(8, mb + c, mb + data), 0xbd40d101, 0x6e042402, 0x1e210843, 0x1e202048, 0x1e22ac62, 0xbd40d504, 0x1e245842,
+                       0x6e0c0440, 0x3d814660, branch(c + 40, site + 4)};
+    jump_scale = (_Atomic float *)(void *)(m->base + data + 0xd0);
+    atomic_store(&jump_scale[0], 1.0f); atomic_store(&jump_scale[1], __builtin_inff());
+    memcpy(m->base + c, sc, sizeof sc); w = branch(site, c); memcpy(m->base + site, &w, 4);
+    sys_icache_invalidate(m->base + c, sizeof sc); sys_icache_invalidate(m->base + site, 4);
+    fprintf(stderr, "[psv] jump scale: upward speed x1.95 in the 60 fps mode (PSV_JUMP_SCALE=0 turns it off)\n");
+}
+/* The animation distance (2026-11-03, after the same mod, whose notes say it fixes the windmills' animation distance). At
+   main+0x20a8d3c a command read from game data compares its first value with 50000 and sets a flag above it. The mod raises the
+   limit to 100000: movk w8, #0x4743 -> #0x47c3. PSV_FAR_DISTANCE=0 keeps 50000. */
+static void patch_far_distance(Module *m) {
+    const char *e = getenv("PSV_FAR_DISTANCE"); if (e && !strcmp(e, "0")) return;
+    const uint64_t site = 0x20a8d3c; uint32_t w; memcpy(&w, m->base + site, 4);
+    if (w != 0x72a8e868) runtime_fail("far distance: instruction differs");
+    w = 0x72a8f868; memcpy(m->base + site, &w, 4); sys_icache_invalidate(m->base + site, 4);
+    fprintf(stderr, "[psv] far distance: limit 100000 instead of 50000 (PSV_FAR_DISTANCE=0 turns it off)\n");
+}
+/* The render resolution (2026-11-04). The engine's settings object (made at main+0x146fde4, the same object whose +0x20 is
+   the frame mode byte) holds the screen size at +0x10 / +0x18, 1920 x 1080; the settings parser's defaults at main+0x146e7b4
+   and the FlatBuffers reader's defaults for absent fields (main+0x1473da8, the size the running game ends up with) write the same. The render targets are that size and its halves (960x540, 480x270, 240x135). PSV_RENDER_RES=<w>x<h>
+   writes another size into both defaults (experimental). */
+static unsigned render_w, render_h;
+int runtime_render_size(unsigned *w, unsigned *h) { if (!render_w) return 0; *w = render_w; *h = render_h; return 1; }
+/* The render size: PSV_RENDER_RES=<w>x<h> first, else the settings panel's choice ("render-res <height>" in settings.txt,
+   16:9, read at start: the size is fixed before the game runs). 0 = the game's own 1920x1080. */
+static unsigned render_pref_h;   /* the panel's saved choice (applies at the next start) */
+int runtime_render_res_fixed(void) { const char *e = getenv("PSV_RENDER_RES"); return e && *e; }
+unsigned runtime_render_res_pref(void) { return render_pref_h; }
+void runtime_render_res_pref_set(unsigned h) { render_pref_h = h == 1440 || h == 1800 || h == 2160 ? h : 0; }
+static int render_size(unsigned *w, unsigned *h) {
+    static int decided, on; static unsigned cw, ch;
+    if (!decided) {
+        decided = 1; const char *e = getenv("PSV_RENDER_RES");
+        if (TARGET_OS_IPHONE) return 0;   /* iOS keeps the game's size: its heap cap and memory are fixed (services.c) */
+        if (e && *e) {
+            if (!strcmp(e, "0")) on = 0;
+            else if (sscanf(e, "%ux%u", &cw, &ch) != 2 || cw < 640 || ch < 360 || cw > 7680 || ch > 4320 || (cw | ch) & 7) runtime_fail("PSV_RENDER_RES must be <width>x<height>, multiples of 8, 640x360 .. 7680x4320");
+            else on = cw != 1920 || ch != 1080;
+        } else {
+            const char *dir = getenv("PSV_PROFILE_DIR"); char path[1024], name[32]; int v;
+            snprintf(path, sizeof path, "%s/settings.txt", dir && *dir ? dir : "user-data");
+            FILE *f = fopen(path, "r");
+            if (f) { while (fscanf(f, "%31s %d", name, &v) == 2) if (!strcmp(name, "render-res")) runtime_render_res_pref_set((unsigned)v); fclose(f); }
+            if (render_pref_h) { ch = render_pref_h; cw = ch * 16 / 9; on = 1; }
+        }
+    }
+    if (on) { *w = cw; *h = ch; }
+    return on;
+}
+static void patch_render_res(Module *m) {
+    unsigned w, h;
+    if (!render_size(&w, &h)) return;
+    static const struct { uint64_t off; uint32_t orig; int is_h; char group; } sites[] = {
+        {0x146fe00, 0x5280f008, 0, 'a'}, {0x146fe04, 0x52808709, 1, 'a'},   /* mov w8, #1920 / mov w9, #1080 (settings object) */
+        {0x146e7b4, 0x5280f008, 0, 'a'}, {0x146e7b8, 0x52808709, 1, 'a'},   /* the parser's defaults */
+        {0x1473da8, 0x5280f008, 0, 'a'}, {0x1473db0, 0x52808708, 1, 'a'},   /* the FlatBuffers reader's defaults for absent fields */
+        {0x166950c, 0x5280f004, 0, 'b'}, {0x16694fc, 0x52808705, 1, 'b'},   /* nnMain's framework: a {x, y, w, h} entry (main+0xc8037c) */
+        {0x1664100, 0x5280f009, 0, 'c'}, {0x16640f8, 0x5280870a, 1, 'c'},   /* nnMain's framework: a texture description */
+        {0x2635370, 0x5280f00a, 0, 'd'}, {0x2635374, 0x5280870b, 1, 'd'},
+        {0xbc519c, 0x5280f008, 0, 'e'}, {0xbc5194, 0x52808709, 1, 'e'},
+        {0x14b0020, 0x5280f008, 0, 'f'}, {0x14b0024, 0x5280870a, 1, 'f'},
+        {0x16694bc, 0x52a89e08, 2, 'g'}, {0x16694c4, 0x52a890e8, 3, 'g'},   /* mov w8, #1920.0f / #1080.0f: nnMain's framework, main+0xc80894 (x, y, w, h) */
+        {0x16696a0, 0x52a89e08, 2, 'g'}, {0x16696a8, 0x52a890e8, 3, 'g'},
+        /* the display manager's size per operation mode, [obj+0x430] {handheld, docked} widths and [obj+0x438] heights
+           (main+0xbd7014): the window crop and, times the display's rectangle, the viewport of the main passes
+           (main+0xdfa800 -> parameters read by main+0xb6d220). Docked follows the render size, handheld two thirds of it. */
+        {0xbd7018, 0xf2c0f008, 0, 'h'}, {0xbd7024, 0xf2c08708, 1, 'h'},   /* movk x8, #1920 / #1080, lsl #32 (docked) */
+        {0xbd7014, 0xd280a008, 4, 'h'}, {0xbd7020, 0xd2805a08, 5, 'h'},   /* mov x8, #1280 / #720 (handheld) */
+        /* fixed half-size (960x540) targets of seven renderers: half the render size */
+        {0xe939c4, 0x5280780a, 8, 'i'}, {0xe939c8, 0x5280438b, 9, 'i'},
+        {0x116f498, 0x5280780a, 8, 'i'}, {0x116f49c, 0x5280438b, 9, 'i'},
+        {0x135d1e8, 0x52807808, 8, 'i'}, {0x135d1f0, 0x52804388, 9, 'i'},
+        {0x1664240, 0x52807808, 8, 'i'}, {0x1664248, 0x52804389, 9, 'i'},
+        {0x17d9e64, 0x52807808, 8, 'i'}, {0x17d9e68, 0x5280438a, 9, 'i'},
+        {0x2635c90, 0x5280780a, 8, 'i'}, {0x2635c94, 0x5280438b, 9, 'i'},
+        {0x2636298, 0x5280780a, 8, 'i'}, {0x263629c, 0x5280438b, 9, 'i'},
+    };
+    const char *groups = getenv("PSV_RENDER_SITES"); if (!groups || !*groups) groups = "abcdefghi";   /* diagnostic: which site groups */
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) { uint32_t have; memcpy(&have, m->base + sites[i].off, 4); if (have != sites[i].orig) runtime_fail("render resolution: instruction differs"); }
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
+        if (!strchr(groups, sites[i].group)) continue;
+        uint32_t v = sites[i].is_h & 1 ? h : w, word;
+        if (sites[i].is_h & 4) v = v * 2 / 3 & ~7u;   /* handheld: two thirds, as 1280x720 is of 1920x1080 */
+        if (sites[i].is_h & 8) v /= 2;   /* a half-size target */
+        if (sites[i].is_h & 2) {   /* a float's upper half (movz w, #imm, lsl #16): exact only when its lower half is zero */
+            float f = (float)v; uint32_t bits; memcpy(&bits, &f, 4);
+            if (bits & 0xffff) runtime_fail("PSV_RENDER_RES: this size is not exact as a 16-bit float immediate");
+            word = (sites[i].orig & 0xffe0001fu) | (bits >> 16) << 5;
+        } else word = (sites[i].orig & 0xffe0001fu) | v << 5;
+        memcpy(m->base + sites[i].off, &word, 4); sys_icache_invalidate(m->base + sites[i].off, 4);
+    }
+    render_w = w; render_h = h;
+    fprintf(stderr, "[psv] render resolution: %ux%u instead of 1920x1080 (%s)\n", w, h, runtime_render_res_fixed() ? "PSV_RENDER_RES" : "settings panel");
+}
+/* The GPU memory pools follow the render size (2026-11-04). The settings parser (main+0x146e724) replaces three pool sizes the
+   game data gives with smaller ones: [cfg+0x18] 384 -> 350 MiB (flags 0x22), [cfg+0x20] 320 -> 268 MiB (flags 0xa1,
+   compressible: the render targets), [cfg+0x28] 48 -> 50 MiB. They are sized for 1080p: with bigger fixed render targets
+   a 256 KiB block allocation returned null (crash at main+0xc281d0). With PSV_RENDER_RES the first two grow by the pixel
+   ratio (PSV_RENDER_POOLS=<letters>: t the 350 MiB pool, r the 268 MiB pool; default both), and the application pool by
+   the same bytes. */
+static const struct { uint64_t off; uint32_t orig; uint32_t mib; char key; } render_pools[] = {
+    {0x146e738, 0x52a2bc09, 350, 't'},   /* mov w9, #0x15e00000 */
+    {0x146e770, 0x52a21809, 268, 'r'},   /* mov w9, #0x10c00000 */
+};
+static double render_ratio(void) {
+    unsigned w, h;
+    if (!render_size(&w, &h) || (double)w * h <= 1920.0 * 1080.0) return 1;
+    return (double)w * h / (1920.0 * 1080.0);
+}
+static int render_pool_on(char key) { const char *e = getenv("PSV_RENDER_POOLS"); return !e || strchr(e, key); }
+static uint32_t render_pool_mib(unsigned i) { return (uint32_t)ceil(render_pools[i].mib * render_ratio() / 2.0) * 2; }   /* whole 2 MiB */
+static uint64_t render_pool_extra(void) {
+    uint64_t extra = 0;
+    for (unsigned i = 0; i < sizeof render_pools / sizeof *render_pools; i++) if (render_pool_on(render_pools[i].key)) extra += (uint64_t)(render_pool_mib(i) - render_pools[i].mib) << 20;
+    return extra;
+}
+static void patch_render_pools(Module *m) {
+    if (render_ratio() <= 1) return;
+    for (unsigned i = 0; i < sizeof render_pools / sizeof *render_pools; i++) {
+        if (!render_pool_on(render_pools[i].key)) continue;
+        uint32_t have; memcpy(&have, m->base + render_pools[i].off, 4); if (have != render_pools[i].orig) runtime_fail("render pools: instruction differs");
+        uint32_t mib = render_pool_mib(i), imm = mib << 4;   /* the immediate counts 64 KiB units (lsl #16) */
+        if (imm > 0xffff) runtime_fail("render pools: size too large");
+        uint32_t word = (have & 0xffe0001fu) | imm << 5; memcpy(m->base + render_pools[i].off, &word, 4); sys_icache_invalidate(m->base + render_pools[i].off, 4);
+        fprintf(stderr, "[psv] render resolution: GPU pool %u MiB -> %u MiB\n", render_pools[i].mib, mib);
+    }
+}
+/* Viewport probe (diagnostic, 2026-11-04; PSV_VIEWPORT_PROBE=1). main+0xb53978 gives a pass the size of its target's
+   texture wrapper ([wrapper + 0x68] / + 0x70); with a bigger render size the main passes still get 1920 there. A stub in the
+   free end of the text page keeps the last wrapper whose width is 1920 at data + 0x100, for a write watch ("watch"):
+     main+0xb539fc  ldp x9, x10, [x8, #0x68]  -> b D;  D: ldp x9, x10, [x8, #0x68]; cmp x9, #0x780; b.ne back;
+                    adrp x11, data; str x8, [x11, #0x100]; back: b site + 4      (x11 and the flags are dead there) */
+static void patch_viewport_probe(Module *m) {
+    if (!getenv("PSV_VIEWPORT_PROBE")) return;
+    const uint64_t site = 0xb539fc, d = 0x343ff40;
+    uint64_t data = (m->file_size - m->image_off + 0x3fff) & ~0x3fffULL; uintptr_t mb = (uintptr_t)m->base;
+    uint32_t w; memcpy(&w, m->base + site, 4);
+    if (w != 0xa946a909 || m->text_end > d) runtime_fail("viewport probe: site or text padding differ");
+    for (uint64_t k = d; k < d + 24; k++) if (m->base[k]) runtime_fail("viewport probe: text padding in use");
+    int any = !strcmp(getenv("PSV_VIEWPORT_PROBE"), "any");   /* =any: every pass, to see that the site runs at all */
+    uint32_t sd[6] = {0xa946a909, 0xf11e013f, any ? 0xd503201f : 0x54000061, adrp(11, mb + d + 12, mb + data), 0xf9008168, branch(d + 20, site + 4)};
+    memcpy(m->base + d, sd, sizeof sd); w = branch(site, d); memcpy(m->base + site, &w, 4);
+    sys_icache_invalidate(m->base + d, sizeof sd); sys_icache_invalidate(m->base + site, 4);
+    /* the depth-target branch: main+0xb53ab8 ldp x8, x9, [x21, #0x68] -> b E; E: ldp; cmp x8, #0x780; b.ne back;
+       adrp x10, data; str x21, [x10, #0x108]; back: b site + 4      (x10 and the flags are dead there) */
+    const uint64_t site2 = 0xb53ab8, e2 = 0x343ff60; memcpy(&w, m->base + site2, 4);
+    if (w != 0xa946a6a8) runtime_fail("viewport probe: depth site differs");
+    for (uint64_t k = e2; k < e2 + 24; k++) if (m->base[k]) runtime_fail("viewport probe: text padding in use");
+    uint32_t se[6] = {0xa946a6a8, 0xf11e011f, any ? 0xd503201f : 0x54000061, adrp(10, mb + e2 + 12, mb + data), 0xf9008555, branch(e2 + 20, site2 + 4)};
+    memcpy(m->base + e2, se, sizeof se); w = branch(site2, e2); memcpy(m->base + site2, &w, 4);
+    sys_icache_invalidate(m->base + e2, sizeof se); sys_icache_invalidate(m->base + site2, 4);
+    fprintf(stderr, "[psv] viewport probe: last 1920-wide texture wrapper at %p (data + 0x100)\n", (void *)(m->base + data + 0x100));
+}
+/* Draw distance (2026-11-04). The scene's trinity_ModelLodSetting tables (world/scene/parts/field/world_resident/
+   common_resident_*.trscn) give per model category three distances: two LOD switches and the distance at which the model
+   is no longer drawn (measured in the grassland: 30/40/60, 40/80/100, 80/150/250, 100/200/300, 180/280/400, 350/500/1000).
+   main+0x2095a80 copies each category's three floats out of the file; a stub at its first load scales them by data + 0xe8
+   (and keeps the last raw three at data + 0x140 for the log):
+     ldr x8, [x3]  -> b S;  S: adrp x9, data; ldr d0, [x3]; ldr s1, [x3, #8]; str d0, [x9, #0x140]; str s1, [x9, #0x148];
+                               ldr s2, [x9, #0xe8]; fmul v0.2s, v0.2s, v2.s[0]; fmul s1, s1, s2; fmov x8, d0; fmov w9, s1;
+                               b site + 8   (the original also loads w9 = [x3 + 8])
+   v0-v2 are free there (the function takes no float arguments). A mod that edits the same tables (Team Seri's LOD mod) is
+   scaled on top. The tables are read when the world loads, so a change applies at the next start.
+   PSV_DRAW_DIST=<factor> (0.5 .. 4) decides first, else the panel's choice ("draw-dist <percent>" in settings.txt). */
+static _Atomic float *draw_dist;
+static unsigned draw_dist_pref = 100;   /* percent, the panel's saved choice */
+int runtime_draw_dist_fixed(void) { const char *e = getenv("PSV_DRAW_DIST"); return e && *e; }
+unsigned runtime_draw_dist_pref(void) { return draw_dist_pref; }
+void runtime_draw_dist_pref_set(unsigned pct) { draw_dist_pref = pct == 150 || pct == 200 || pct == 300 ? pct : 100; }
+static void patch_draw_dist(Module *m) {
+    const uint64_t site = 0x2095aa0, c = 0x343fe00;
+    uint64_t data = (m->file_size - m->image_off + 0x3fff) & ~0x3fffULL; uintptr_t mb = (uintptr_t)m->base;
+    uint32_t w[2]; memcpy(w, m->base + site, 8);
+    if (w[0] != 0xf9400068 || w[1] != 0xb9400869 || m->text_end > c) runtime_fail("draw distance: site or text padding differ");
+    for (uint64_t k = c; k < c + 44; k++) if (m->base[k]) runtime_fail("draw distance: text padding in use");
+    const char *e = getenv("PSV_DRAW_DIST"); float f;
+    if (e && *e) { f = strtof(e, NULL); if (!(f >= 0.5f && f <= 4.0f)) runtime_fail("PSV_DRAW_DIST must be 0.5 .. 4"); }
+    else {
+        const char *dir = getenv("PSV_PROFILE_DIR"); char path[1024], name[32]; int v;
+        snprintf(path, sizeof path, "%s/settings.txt", dir && *dir ? dir : "user-data");
+        FILE *fp = fopen(path, "r");
+        if (fp) { while (fscanf(fp, "%31s %d", name, &v) == 2) if (!strcmp(name, "draw-dist")) runtime_draw_dist_pref_set((unsigned)v); fclose(fp); }
+        f = draw_dist_pref / 100.0f;
+    }
+    if (f == 1.0f) { fprintf(stderr, "[psv] draw distance: the game's own (PSV_DRAW_DIST or the panel)\n"); return; }
+    draw_dist = (_Atomic float *)(void *)(m->base + data + 0xe8); atomic_store(draw_dist, f);
+    uint32_t st[11] = {adrp(9, mb + c, mb + data), 0xfd400060, 0xbd400861, 0xfd00a120, 0xbd014921, 0xbd40e922, 0x0f829000, 0x1e220821,
+                       0x9e660008, 0x1e260029, branch(c + 40, site + 8)};
+    memcpy(m->base + c, st, sizeof st); uint32_t b = branch(site, c); memcpy(m->base + site, &b, 4);
+    sys_icache_invalidate(m->base + c, sizeof st); sys_icache_invalidate(m->base + site, 4);
+    fprintf(stderr, "[psv] draw distance: model LOD and draw distances x%.2f\n", f);
+}
+/* The job system's lost wake-up (2026-11-04, the hang once per 5 to 15 minutes). The job system's "done" setter at
+   main+0x2d0010c stores done = 1 (strb, plain) at system + 0x20c and then reads the main thread's worker state with ldar: state 2
+   (awake) means no wake-up. The main thread, back from a wake-up, stores state 0 (stlr), takes its queue lock (ldaxr) and then
+   reads done before it sleeps. ARMv8 lets the plain store become visible after the later ldar, so the setter can read the old
+   state 2 while the main thread reads the old done 0: the main thread sleeps for ever with done = 1 (seen in the hang: system +
+   0x20c = 1, all queues empty, every worker asleep). A dmb ish between the store and the load closes it:
+     main+0x2d00120  strb w9, [x8, #0x20c]  -> b C;  C: strb w9, [x8, #0x20c]; dmb ish; b site + 4
+   PSV_JOB_FENCE=0 leaves the site alone. */
+static void patch_job_fence(Module *m) {
+    const char *e = getenv("PSV_JOB_FENCE"); if (e && !strcmp(e, "0")) return;
+    const uint64_t site = 0x2d00120, c = 0x343fe80;
+    uint32_t w; memcpy(&w, m->base + site, 4);
+    if (w != 0x39083109 || m->text_end > c) runtime_fail("job fence: site or text padding differ");
+    for (uint64_t k = c; k < c + 12; k++) if (m->base[k]) runtime_fail("job fence: text padding in use");
+    uint32_t st[3] = {0x39083109, 0xd5033bbf, branch(c + 8, site + 4)};
+    memcpy(m->base + c, st, sizeof st); w = branch(site, c); memcpy(m->base + site, &w, 4);
+    sys_icache_invalidate(m->base + c, sizeof st); sys_icache_invalidate(m->base + site, 4);
+    fprintf(stderr, "[psv] job fence: barrier after the job system's done flag (PSV_JOB_FENCE=0 turns it off)\n");
+}
+/* The effect step (2026-11-05, the redraw after a ball throw at 60 fps). The effect animation player at main+0xb83d1c adds
+   delta / (table[index] - 1) to the effect's frame (+0x88) and evaluates the animation there. Effect animations are keyed in
+   1/30 s, and the ball throw's catch camera is one with a cut in it: evaluated between two keys at the cut (every second
+   60 fps frame, or a hair short of a key at 30 fps), the camera stood about 3.3 km out along the throw for one frame, and the
+   world streaming rebuilt everything around it. Measured: a step of 2 frames per 60 fps frame (twice as fast) and 0, 2, 0, 2
+   (normal speed) both end the redraw; a first step of 2, or an exact 1.0 per frame, do not.
+   Above 30 fps every running effect now steps by data + 0x1c4 frames: whole 1/30 s steps (2 frames of the 60 fps mode's
+   1/60 s) handed out as the game's time adds up (effect_step_tick). A paused effect (step 0) stays 0. A negative value keeps
+   the game's own step (the 30 fps mode, where whole ticks already land on the keys). Effects move at 30 Hz in the 60 fps
+   mode, at their normal speed. PSV_EFFECT_STEP=0 leaves the site alone.
+     main+0xb83d8c  ldr s0, [x20, #0x88]; fadd s0, s8, s0  ->  b C; nop
+     C: ldr s0, [x20, #0x88]; adrp x16, data; ldr s16, [x16, #0x1c4]; fcmp s16, #0.0; b.lt keep; fcmp s8, #0.0; b.eq keep;
+        fmov s8, s16; keep: fadd s0, s8, s0; b site + 8 */
+static _Atomic float *effect_step;
+static void patch_effect_step(Module *m) {
+    const char *e = getenv("PSV_EFFECT_STEP"); if (e && !strcmp(e, "0")) return;
+    const uint64_t site = 0xb83d8c, c = 0x343fe40;
+    uint64_t data = (m->file_size - m->image_off + 0x3fff) & ~0x3fffULL; uintptr_t mb = (uintptr_t)m->base;
+    uint32_t w[2]; memcpy(w, m->base + site, 8);
+    if (w[0] != 0xbd408a80 || w[1] != 0x1e202900 || m->text_end > c) runtime_fail("effect step: site or text padding differ");
+    for (uint64_t k = c; k < c + 40; k++) if (m->base[k]) runtime_fail("effect step: text padding in use");
+    effect_step = (_Atomic float *)(void *)(m->base + data + 0x1c4); atomic_store(effect_step, -1.0f);
+    uint32_t st[10] = {0xbd408a80, adrp(16, mb + c + 4, mb + data), 0xbd41c610, 0x1e202208, 0x5400008b, 0x1e202108, 0x54000040,
+                       0x1e204208, 0x1e202900, branch(c + 36, site + 8)};
+    memcpy(m->base + c, st, sizeof st); uint32_t b[2] = {branch(site, c), 0xd503201f}; memcpy(m->base + site, b, 8);
+    sys_icache_invalidate(m->base + c, sizeof st); sys_icache_invalidate(m->base + site, 8);
+    fprintf(stderr, "[psv] effect step: effects step in whole 1/30 s above 30 fps (PSV_EFFECT_STEP=0 turns it off)\n");
+}
+/* The tick reader (2026-11-05, effects missing above 60 fps). main+0x20397a4 reads time slot 1's delta, divides it by 1/60 s
+   and truncates (fcvtzs): whole 60 Hz ticks, times a speed, for an effect system (main+0xb85c44). At 90 and 120 fps a frame is
+   under one tick, so it got 0 and attack and catch effects never showed. It now loads data + 0x1c8 instead: whole ticks handed
+   out as the game's time adds up (tick_reader_tick), as a delta of n x 16666667 ns. At 30 and 60 fps that is the frame's own
+   step. PSV_TICK_READER=0 leaves the site alone.
+     main+0x20397a4  ldr x8, [x0, #8]  ->  b C;  C: adrp x8, data; ldr x8, [x8, #0x1c8]; b site + 4 */
+static _Atomic int64_t *tick_reader;
+static void patch_tick_reader(Module *m) {
+    const char *e = getenv("PSV_TICK_READER"); if (e && !strcmp(e, "0")) return;
+    const uint64_t site = 0x20397a4, c = 0x343fe68;
+    uint64_t data = (m->file_size - m->image_off + 0x3fff) & ~0x3fffULL; uintptr_t mb = (uintptr_t)m->base;
+    uint32_t w; memcpy(&w, m->base + site, 4);
+    if (w != 0xf9400408 || m->text_end > c) runtime_fail("tick reader: site or text padding differ");
+    for (uint64_t k = c; k < c + 12; k++) if (m->base[k]) runtime_fail("tick reader: text padding in use");
+    tick_reader = (_Atomic int64_t *)(void *)(m->base + data + 0x1c8); atomic_store(tick_reader, 16666667);
+    uint32_t st[3] = {adrp(8, mb + c, mb + data), 0xf940e508, branch(c + 8, site + 4)};
+    memcpy(m->base + c, st, sizeof st); w = branch(site, c); memcpy(m->base + site, &w, 4);
+    sys_icache_invalidate(m->base + c, sizeof st); sys_icache_invalidate(m->base + site, 4);
+    fprintf(stderr, "[psv] tick reader: effects get whole 60 Hz ticks above 60 fps (PSV_TICK_READER=0 turns it off)\n");
+}
+/* frames: this game frame's step in 60 Hz ticks (may be a fraction above 60 fps) */
+static void tick_reader_tick(double ticks) {
+    if (!tick_reader) return;
+    static double acc; acc += ticks; int n = (int)(acc + 1e-6); acc -= n; if (acc < 0) acc = 0;
+    atomic_store_explicit(tick_reader, (int64_t)n * 16666667, memory_order_relaxed);
+}
+/* Called after each frame's clock step: frames = the effect frames this game frame adds in the 60 fps mode (its step / 1/60 s). */
+static void effect_step_tick(double frames) {
+    if (!effect_step) return;
+    if (!frame_mode60) { atomic_store_explicit(effect_step, -1.0f, memory_order_relaxed); return; }
+    static double acc; acc += frames; double out = 0;
+    while (acc >= 2.0 - 1e-6) { out += 2.0; acc -= 2.0; }
+    atomic_store_explicit(effect_step, (float)out, memory_order_relaxed);
+}
+static void draw_dist_log(void) {
+    if (!draw_dist) return; static float last[3]; static int n;
+    _Atomic float *raw = draw_dist + 22;   /* data + 0x140 */
+    float v[3]; for (int k = 0; k < 3; k++) v[k] = atomic_load_explicit(&raw[k], memory_order_relaxed);
+    if (n < 40 && memcmp(v, last, sizeof v)) { memcpy(last, v, sizeof v); n++;
+        fprintf(stderr, "[psv] draw distance: a category %.0f / %.0f / %.0f -> x%.2f\n", v[0], v[1], v[2], atomic_load(draw_dist)); }
+}
+void runtime_game_patches(Module *main_module) {
+    patch_viewport_probe(main_module);
+    patch_render_res(main_module);
+    patch_render_pools(main_module);
+    patch_frame_step(main_module);
+    patch_fixed_step(main_module);
+    patch_jump(main_module);
+    patch_far_distance(main_module);
+    patch_draw_dist(main_module);
+    patch_job_fence(main_module);
+    patch_effect_step(main_module);
+    if (frame_table) patch_tick_reader(main_module);   /* only with the frame step: it feeds the ticks */
+    /* PSV_STOP_AT_START=1: the process stops itself before the game's first instruction, so a debugger can attach and set
+       watchpoints on startup state (lldb's continue resumes it). */
+    if (getenv("PSV_STOP_AT_START")) { fprintf(stderr, "[psv] stopped for a debugger (PSV_STOP_AT_START), pid %d\n", getpid()); raise(SIGSTOP); }
+    const char *list = getenv("PSV_PATCHES");
+    if (!list || !*list) { fprintf(stderr, "[psv] game patches: none (PSV_PATCHES)\n"); return; }
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list);
+    for (char *save = NULL, *s = strtok_r(buf, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
+        for (const char *c = s; *c; c++) if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) runtime_fail("PSV_PATCHES: bad patch name");
+        apply_file(main_module, s);
+    }
+}
+static void frame_table_store(double dt) {
+    for (int k = 0; k < 5; k++) atomic_store_explicit(&frame_table[k], dt > 0 ? (int64_t)(dt * 1e9 + 0.5) : frame_table_orig[k], memory_order_relaxed);
+}
+void runtime_frame_step_pin(double ms) {
+    uint32_t us = ms > 0 ? (uint32_t)(ms * 1000.0 + 0.5) : 0; atomic_store(&pinned_step_us, us);
+    if (frame_table && us) frame_table_store(ms / 1e3);   /* the exact value asked: "framestep 33.333334" gives the game's 33333334 ns */
+    fprintf(stderr, "[psv] frame step %s (pin %.3f ms)\n", us ? "pinned" : "real time", us / 1000.0);
+}
+/* The game's own 60 fps mode (2026-10-31): with a frame lock of 40 or more, the step byte and the time-scale index are kept at 0
+   (60 fps), else at 1 (30 fps), every present. With the measured clock step the time scales are then 1 at 60 fps (as on the
+   Switch 2) and 0.5 at 120, instead of 0.5 and 0.25. PSV_FRAME_MODE=game leaves both to the game. */
+extern int nvn_fps_lock(void);
+static void frame_mode_keep(void) {
+    static int mode = -1; if (mode < 0) { const char *e = getenv("PSV_FRAME_MODE"); mode = !(e && !strcmp(e, "game")); }
+    uint8_t *mb = runtime_module_base("main"); if (!mb) return;
+    if (!mode) {   /* the game's own choice, logged when it changes */
+        uintptr_t obj = *(volatile uintptr_t *)(mb + PSV_FRAME_OBJECT_GLOBAL), rate = *(volatile uintptr_t *)(mb + PSV_FRAME_RATE_GLOBAL);
+        uintptr_t cfg = obj ? *(volatile uintptr_t *)(obj + 0x30) : 0; if (!cfg || !rate) return;
+        static int last = -1; int now = (*(volatile int8_t *)(cfg + 0x20) & 0xff) | (*(volatile int32_t *)(rate + 0xd0) & 0xff) << 8;
+        if (now != last) { last = now; fprintf(stderr, "[psv] frame mode (game): step %d, index %d (settings %#lx, rate %#lx)\n", now & 0xff, now >> 8, (unsigned long)cfg, (unsigned long)rate); }
+        return;
+    }
+    if (fixed_step) { static int last = -1; int st = *(volatile int32_t *)((volatile uint8_t *)fixed_step + 8);   /* data + 0x88: the manager state the stub saw */
+        if (st != last) { last = st; fprintf(stderr, "[psv] fixed step: manager state %d t=%.3f\n", st, runtime_now_ns() / 1e9); } }
+    int want = nvn_fps_lock() >= 40 ? 0 : 1; frame_mode60 = !want;
+    if (fixed_step) atomic_store_explicit(fixed_step, frame_mode60 ? 33333334 : 0, memory_order_relaxed);
+    if (jump_scale) { atomic_store_explicit(&jump_scale[0], frame_mode60 ? 1.95f : 1.0f, memory_order_relaxed); atomic_store_explicit(&jump_scale[1], frame_mode60 ? 20.5f : __builtin_inff(), memory_order_relaxed); }
+    if (scale_table) for (int k = 0; k < 5; k++) atomic_store_explicit(&scale_table[k], want ? frame_table_orig[k] : 16666667, memory_order_relaxed);   /* the mode's frame for every index */
+    if (ui_scale_table) for (int k = 0; k < 5; k++) atomic_store_explicit(&ui_scale_table[k], want ? frame_table_orig[k] : 33333334, memory_order_relaxed);   /* 1/30 s: scale 0.5 per 60 fps frame */
+    uintptr_t obj = *(volatile uintptr_t *)(mb + PSV_FRAME_OBJECT_GLOBAL), rate = *(volatile uintptr_t *)(mb + PSV_FRAME_RATE_GLOBAL);
+    uintptr_t cfg = obj ? *(volatile uintptr_t *)(obj + 0x30) : 0;
+    if (!cfg || !rate) return;
+    volatile int8_t *step = (volatile int8_t *)(cfg + 0x20); volatile int32_t *index = (volatile int32_t *)(rate + 0xd0);
+    if (*step == want && *index == want) return;
+    if ((*step != 0 && *step != 1) || (*index != 0 && *index != 1)) { static int said; if (!said++) fprintf(stderr, "[psv] frame mode: unexpected step %d / index %d, left alone\n", *step, *index); return; }
+    *step = (int8_t)want; *index = want;
+    fprintf(stderr, "[psv] frame mode: %d fps steps (frame lock %d)\n", want ? 30 : 60, nvn_fps_lock());
+}
+extern void nvn_trace(const char *name, double v) __attribute__((weak_import));
+static uint64_t step_doubles;
+uint64_t runtime_frame_step_doubles(void) { return step_doubles; }   /* gfx/nvn/hle_nvn.c: the slow-frame line */   /* gfx/nvn/hle_nvn.c: a row of the DM_NVN_TSV trace */
+void runtime_frame_step_update(uint64_t now_ns) {
+    frame_mode_keep();
+    draw_dist_log();
+    if (!frame_table || !now_ns) return;
+    if (atomic_load_explicit(&pinned_step_us, memory_order_relaxed)) { last_present_ns = now_ns; return; }
+    if (!last_present_ns) { last_present_ns = now_ns; return; }
+    double dt = (double)(now_ns - last_present_ns) * 1e-9; last_present_ns = now_ns;
+    if (dt > 0.25 || dt < 0.001) { frame_sample_count = frame_sample_next = 0; return; }
+    if (dt > 1.0 / 15.0) dt = 1.0 / 15.0;   /* a hitch counts at most 1/15 s, as in the earlier port */
+    frame_samples[frame_sample_next++ % 10] = dt; if (frame_sample_count < 10) frame_sample_count++;
+    double sum = 0; for (unsigned i = 0; i < frame_sample_count; i++) sum += frame_samples[i];
+    /* 60 fps mode (2026-10-31): whole 60 Hz ticks, the remainder carried to the next frame. Effects (the Tera shine, the grass in
+       the air, Psystrike) jerked at a 60 fps lock and stopped at 120 although walking was right: some of the game counts whole
+       ticks of the clock step, and a measured step just under 16.67 ms (or 8.3 ms at 120) gave 0 ticks. The game's own 60 fps
+       mode only ever steps by whole ticks. At least one tick per frame: a step of 0 stopped the game, at its second
+       frame and in the world (tried for 120 fps, 2026-10-31). So only up to a 60 fps lock; above it the measured step stays and
+       effects there still run slow. PSV_FRAME_QUANT=0: the measured step. */
+    static int quant = -1; if (quant < 0) { const char *e = getenv("PSV_FRAME_QUANT"); quant = !(e && !strcmp(e, "0")); }
+    /* The 30 fps mode too (2026-11-05): a counter on clock 0 (main+0x92dd20) steps in whole 1/30 s. The ball throw's catch camera
+       starts one, and a first frame a hair under 33,333,334 ns gave it no step: for that frame the camera stood about 3.3 km out
+       along the throw, and the world streaming rebuilt everything (the redraw after a throw). Whole ticks, rounded, give exactly
+       2 ticks = 33,333,334 ns at 30 fps. Above 30 fps the effect step (patch_effect_step) keeps effects on whole 1/30 s. */
+    if (quant && nvn_fps_lock() <= 60) {   /* never 0 ticks: a step of 0 stopped the game (at its second frame, and in the world) */
+        static double acc; const double tick = 16666667e-9; acc += sum / frame_sample_count;
+        int n = frame_mode60 ? (int)(acc / tick) : (int)(acc / tick + 0.5); if (n < 1) n = 1; if (n > 4) n = 4; acc -= n * tick; if (acc < -tick) acc = -tick; if (acc > tick) acc = tick;
+        for (int k = 0; k < 5; k++) atomic_store_explicit(&frame_table[k], (int64_t)n * 16666667, memory_order_relaxed);
+        effect_step_tick(n); tick_reader_tick(n);
+        if (n > 1) step_doubles++;
+        if (nvn_trace) { nvn_trace("@step_ticks", n); nvn_trace("@step_dt_ms", dt * 1e3); }
+    } else { frame_table_store(sum / frame_sample_count); effect_step_tick(sum / frame_sample_count / 16666667e-9); tick_reader_tick(sum / frame_sample_count / 16666667e-9); }
+}
+
+/* The earlier port's host hooks in the shared graphics layer and the input keys call keep their names and answer "off". */
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+/* The render resolution's GPU pools (patch_render_pools): what they grow by, added to the application pool (services.c). */
+static uint64_t render_pool_extra(void);
+uint64_t runtime_output_res_extra_bytes(void) { return render_pool_extra(); }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+int runtime_output_mode_cycle(void) { return 0; }
+int runtime_aspect_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_PLA)
+#include "game_patches.h"
+#include <libkern/OSCacheControl.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <TargetConditionals.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Pokémon Legends: Arceus: the player's 1.1.1 exefs patches (60 fps, 900p, LOD, film grain), applied to main after relocation and
+   before its text is sealed. scripts/prepare_patches.py turns each .pchtxt into patches/<slug>.tsv ("offset new orig",
+   hex), already checked against the original image and the rewrite; here every site is checked again against the loaded
+   bytes, and a mismatch stops the start (a wrong version or a rewritten word must never be patched).
+   PLA_PATCHES=<slug>,<slug>,... picks them (the launcher sets it from the settings; unset or empty: none). */
+	/* Experimental 60 fps track switched at runtime (key 5): the game's own frame step reads our word, so flipping the
+	   7 instructions back and forth is enough - the pacer follows runtime_frame_step_active(). */
+	static uint8_t *g_step_site; static uint32_t *g_step_orig, *g_step_repl; static int g_step_can_toggle;
+	void runtime_frame_step_toggle(void);
+static int apply_realtime(Module *m, int strict);
+static int pla_realtime_mode(void);
+static int hexbytes(const char *s, uint8_t *out, size_t cap, size_t *n) {
+    size_t k = 0;
+    for (; s[0] && s[1] && s[0] != '\t' && s[0] != '\n'; s += 2) {
+        unsigned v; if (k == cap || sscanf(s, "%2x", &v) != 1) return 0;
+        out[k++] = (uint8_t)v;
+    }
+    *n = k; return k > 0;
+}
+static void apply_file(Module *m, const char *slug) {
+    char path[512]; snprintf(path, sizeof path, "patches/%s.tsv", slug);
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "[pla] patch %s: %s missing (scripts/prepare_patches.py)\n", slug, path); runtime_fail("game patch table missing"); }
+    char line[4096]; unsigned applied = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        uint64_t off = strtoull(line, NULL, 0); char *a = strchr(line, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        uint8_t now[1024], was[1024]; size_t nn, nw;
+        if (!a || !b || !hexbytes(a + 1, now, sizeof now, &nn) || !hexbytes(b + 1, was, sizeof was, &nw) || nn != nw)
+            runtime_fail("malformed game patch table");
+        if (off + nn > m->text_end && off < m->ro_off) runtime_fail("game patch in the rewrite area");
+        if (off + nn > m->file_size) runtime_fail("game patch beyond main");
+        if (memcmp(m->base + off, was, nw)) { fprintf(stderr, "[pla] patch %s at main+%#llx: original bytes differ\n", slug, (unsigned long long)off); runtime_fail("game patch does not match this game version"); }
+        memcpy(m->base + off, now, nn); sys_icache_invalidate(m->base + off, nn); applied++;
+    }
+    fclose(f);
+    fprintf(stderr, "[pla] game patch %s: %u sites\n", slug, applied);
+}
+#include "arm64_atomics.h"
+/* Normalize the compiler's exchange sequence across the verified text before sealing it executable. */
+static void apply_compat(Module *m) {
+    size_t words = m->text_end / sizeof(uint32_t);
+    if (m->text_end > m->file_size || (m->text_end & 3)) runtime_fail("invalid module text bounds");
+    uint8_t *targets = calloc(words, 1);
+    if (!targets) runtime_fail("atomic branch-target table allocation failed");
+    size_t count = arm64_lower_exchanges((uint32_t *)m->base, words, targets);
+    free(targets);
+    if (count) {
+        sys_icache_invalidate(m->base, m->text_end);
+        fprintf(stderr, "[pla] lowered %zu compiler exchange loops to LSE atomics\n", count);
+    }
+}
+void runtime_game_patches(Module *main_module) {
+    /* The phone's code (TOTK_EXPORT_IOS, the iOS export, and the device itself): instructions only, as Tears of the Kingdom's
+       game_patches_botw.c and Super Mario Odyssey's game_patches.c. The exchange lowering is made on the Mac and carried in
+       the exported text (the device's text is read-only: it is not scanned again there). The Mac's settings do not reach
+       the phone: no 60 fps track (key 5 rewrites the text at run time; it also runs the game too fast) and none of the
+       player's exefs patches (patches/, the Mac launcher's PLA_PATCHES). */
+    int phone_code = TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS") != NULL;
+    if (!TARGET_OS_IPHONE) apply_compat(main_module);
+    int mode = phone_code ? 0 : pla_realtime_mode();
+    if (!mode) fprintf(stderr, "[pla] real-time frame step: off (%s)\n", phone_code ? "the phone's code" : "PLA_REALTIME=0");
+    else if (!apply_realtime(main_module, mode == 2)) { /* soft: the game keeps its own step and the port keeps its pacing */ }
+    const char *list = phone_code ? NULL : getenv("PLA_PATCHES");
+    if (!list || !*list) { fprintf(stderr, "[pla] game patches: none (PLA_PATCHES)\n"); return; }
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list);
+    for (char *save = NULL, *s = strtok_r(buf, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
+        for (const char *c = s; *c; c++) if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) runtime_fail("PLA_PATCHES: bad patch name");
+        apply_file(main_module, s);
+    }
+}
+
+/* Real-time frame step (PLA_REALTIME=1, off by default). Same mechanism as the TotK ports: the host measures the
+   interval between presented pictures and writes it into an 8-byte word in main's private page after the rewritten
+   image (low float: the step expressed in 30 fps frames, high float: the step in seconds). The game's main loop
+   (main+0x27812dc) asks its clock object for a raw time, divides by 1e9 and passes that float to
+   TaskManager::Update (main+0x282841c), which subtracts it from every task timer — that float is the game's own
+   per-frame step. The main loop's conversion is replaced by a load of the seconds lane:
+     main+0x27814b4  ldr  d0,[x0,#8]          -> adrp x9, <page>
+     main+0x27814b8  mov  x8,#0xcd6500000000  -> ldr  s0,[x9,#4]     seconds lane
+     main+0x27814bc  movk x8,#0x41cd,lsl#48   -> nop
+     main+0x27814c0  fmov d1,x8               -> nop
+     main+0x27814c4  scvtf d0,d0              -> nop
+     main+0x27814c8  fdiv d0,d0,d1            -> nop
+     main+0x27814cc  fcvt s0,d0               -> nop
+   (0x27814d0 mov x0,x22 and 0x27814d4 bl TaskManager::Update are untouched). Every original word is verified first; a
+   mismatch stops the start rather than patching a different build. With the switch off no word is written and the game
+   keeps its own step. The patch works only because the loader reserves this writable page after main (loader.c). */
+static _Atomic uint64_t *frame_step_data;
+static uint64_t last_present_ns;
+static double frame_samples[5];
+static unsigned frame_sample_count, frame_sample_next;
+
+/* 0 = off (PLA_REALTIME=0), 1 = on (the default: the native 60 fps track), 2 = strict (PLA_REALTIME=1: a text mismatch
+   stops the start instead of falling back, for testing one exact game image). */
+static int pla_realtime_mode(void) {
+    /* Default off (2026-11-04): with the 60 fps step the game advanced twice as fast as real time, because part of
+       PLA's simulation is advanced once per update rather than by dt. 30 fps keeps the speed right; key 2 turns on
+       30+30 interpolation for a 60 Hz picture. PLA_REALTIME=1 selects the native 60 fps track (experimental: too fast
+       until the per-update logic is found). */
+    const char *e = getenv("PLA_REALTIME");
+    if (!e || !*e) return 0;
+    if (!strcmp(e, "0") || !strcmp(e, "off")) return 0;
+    return 2;
+}
+
+static uint64_t frame_step_bits(float seconds) {
+    float ratio = seconds * 30.0f;   /* PLA's native logic rate: the step in 30 fps frames */
+    uint32_t lo, hi;
+    memcpy(&lo, &ratio, 4);
+    memcpy(&hi, &seconds, 4);
+    return (uint64_t)lo | ((uint64_t)hi << 32);
+}
+
+static uint32_t adrp_reg(unsigned rd, uint64_t site, uint64_t target) {
+    int64_t pages = (int64_t)(target >> 12) - (int64_t)(site >> 12);
+    if (pages < -(1 << 20) || pages >= (1 << 20)) runtime_fail("real-time frame-step data outside ADRP range");
+    uint32_t imm = (uint32_t)pages & 0x1fffff;
+    return 0x90000000u | ((imm & 3u) << 29) | ((imm >> 2) << 5) | (rd & 31u);
+}
+
+/* iOS cannot write code pages at run time: the export runs these patches on the Mac and the app carries the patched
+   text (TARGET_OS_IPHONE). There the loader only checks the words are already patched. */
+#if TARGET_OS_IPHONE
+#define CODE_PATCHED_AT_BUILD 1
+#else
+#define CODE_PATCHED_AT_BUILD 0
+#endif
+static void put_word(Module *m, uint64_t off, uint32_t word, const char *what) {
+    if (!CODE_PATCHED_AT_BUILD) { memcpy(m->base + off, &word, 4); return; }
+    uint32_t have;
+    memcpy(&have, m->base + off, 4);
+    if (have != word) {
+        fprintf(stderr, "[pla] %s main+%#llx: embedded %08x, expected patched %08x\n", what, (unsigned long long)off, have, word);
+        runtime_fail("embedded main text was not patched at build time (ios/tools/build_embed.sh)");
+    }
+}
+
+static int frame_step_active;
+/* The loader asks this before letting the port present on every display tick: the 60 fps track is only safe when the
+   game's own step really reads our word (without it the game would run at double speed). */
+int runtime_frame_step_active(void) { return frame_step_active; }
+/* key 5: switch the experimental 60 fps track on or off while playing (the game keeps its own 30 fps step when off). */
+void runtime_frame_step_toggle(void) {
+    if (!g_step_can_toggle) { fprintf(stderr, "[pla] real-time frame step: not patchable in this build\n"); return; }
+    if (frame_step_active) {
+        memcpy(g_step_site, g_step_orig, 7 * 4); sys_icache_invalidate(g_step_site, 7 * 4); frame_step_active = 0;
+        fprintf(stderr, "[pla] real-time frame step: off (30 fps track, key 5 turns the experimental 60 fps track on)\n");
+    } else {
+        memcpy(g_step_site, g_step_repl, 7 * 4); sys_icache_invalidate(g_step_site, 7 * 4); frame_step_active = 1;
+        if (frame_step_data) atomic_store(frame_step_data, frame_step_bits(1.0f / 60.0f));
+        fprintf(stderr, "[pla] real-time frame step: on (experimental 60 fps track - the game runs faster than real time, key 5 goes back)\n");
+    }
+}
+
+static int apply_realtime(Module *m, int strict) {
+    /* 7 words of the main loop's clock -> seconds conversion. Offsets are the same in main.elf and the rewritten image
+       (base-relative offset == vaddr). */
+    static const uint64_t site = 0x27814b4ULL;
+    static const uint32_t original[7] = {0xfd400400, 0xd2d9aca8, 0xf2e839a8, 0x9e670101, 0x5e61d800, 0x1e611800, 0x1e624000};
+    uint32_t repl[7];
+    uint64_t data_off = ((uint64_t)m->file_size + 0x3fff) & ~0x3fffULL;
+    if (data_off & 0x3fff || data_off + 0x4000 > m->size || site + sizeof original > m->text_end) {
+        fprintf(stderr, "[pla] real-time frame step: no room for the data page (size %llu, text end %llu)\n",
+                (unsigned long long)m->size, (unsigned long long)m->text_end);
+        if (strict) runtime_fail("real-time frame-step page layout");
+        fprintf(stderr, "[pla] real-time frame step: 60 fps track off, the game keeps its own step\n");
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof original / sizeof *original; i++) {
+        uint32_t have;
+        memcpy(&have, m->base + site + 4 * i, 4);
+        if (!CODE_PATCHED_AT_BUILD && have != original[i]) {
+            fprintf(stderr, "[pla] real-time frame step main+%#llx: found %08x expected %08x\n",
+                    (unsigned long long)(site + 4 * i), have, original[i]);
+            if (strict) runtime_fail("real-time frame step requires matching game-version original instructions");
+            fprintf(stderr, "[pla] real-time frame step: this is not the image the track was made for, 60 fps stays off and the game keeps its own step (PLA_REALTIME=1 makes this fatal)\n");
+            return 0;
+        }
+    }
+    const uint32_t nop = 0xd503201f;
+    repl[0] = adrp_reg(9, (uintptr_t)m->base + site, (uintptr_t)m->base + data_off);
+    repl[1] = 0xbd400520;   /* ldr s0, [x9, #4] : the step in seconds */
+    repl[2] = nop;
+    repl[3] = nop;
+    repl[4] = nop;
+    repl[5] = nop;
+    repl[6] = nop;
+    if (CODE_PATCHED_AT_BUILD)
+        for (size_t i = 0; i < 7; i++) put_word(m, site + 4 * i, repl[i], "real-time frame step");
+    else {
+        memcpy(m->base + site, repl, sizeof repl);
+        sys_icache_invalidate(m->base + site, sizeof repl);
+    }
+    frame_step_data = (_Atomic uint64_t *)(void *)(m->base + data_off);
+    atomic_store(frame_step_data, frame_step_bits(1.0f / 60.0f));
+    frame_step_active = 1;
+    {   /* keep what a hotkey needs to switch the track on and off while the game runs */
+        static uint32_t saved_orig[7], saved_repl[7];
+        memcpy(saved_orig, original, sizeof original); memcpy(saved_repl, repl, sizeof repl);
+        g_step_site = m->base + site; g_step_orig = saved_orig; g_step_repl = saved_repl; g_step_can_toggle = 1; }
+    fprintf(stderr, "[pla] real-time frame step: 7 verified instructions at main+0x%llx; initial 16.67 ms, sampled at each present; the port presents every display tick\n",
+            (unsigned long long)site);
+    return 1;
+}
+
+/* Diagnostics (TOTK_INPUT_FILE "framestep <ms>"): pin the step to a fixed length, 0 back to real time. */
+static _Atomic uint32_t pinned_step_us;
+void runtime_frame_step_pin(double ms) {
+    uint32_t us = ms > 0 ? (uint32_t)(ms * 1000.0 + 0.5) : 0;
+    atomic_store(&pinned_step_us, us);
+    if (frame_step_data && us) atomic_store_explicit(frame_step_data, frame_step_bits((float)(us / 1e6)), memory_order_release);
+    if (!us) fprintf(stderr, "[pla] frame step back to real time\n");
+    else fprintf(stderr, "[pla] frame step pinned at %.3f ms (ratio %.3f, diagnostics)%s\n", us / 1000.0, us / 1e6 * 30.0,
+                 frame_step_data ? "" : " -- but the real-time patch is off, nothing changes");
+}
+
+/* One line every 30 s (PLA_FRAME_STEP_REPORT_SEC overrides, for short test runs): frames, wall seconds, the steps the
+   game received, and how much of the frames' time they add up to. A ratio of 1.000 means the game's own step tracks
+   wall-clock time, which is the acceptance for the real 60 fps track (docs/next-steps-fps-upscaling-stability.md B2). */
+static uint64_t report_frames;
+static double report_wall, report_steps;
+static uint64_t report_since_ns;
+static void frame_step_report(uint64_t now_ns) {
+    uint64_t interval_ns = (uint64_t)(30.0 * 1e9);
+    const char *e = getenv("PLA_FRAME_STEP_REPORT_SEC");
+    if (e && *e) interval_ns = (uint64_t)(atof(e) * 1e9);
+    if (!report_since_ns) { report_since_ns = now_ns; return; }
+    if (now_ns - report_since_ns < interval_ns) return;
+    double fps = report_wall > 0 ? report_frames / report_wall : 0;
+    fprintf(stderr, "[pla] real-time frame step: %llu frames in %.1f s (%.2f fps), the game's steps add up to %.2f s (%.4f of the frames' time); mean step %.3f ms\n",
+            (unsigned long long)report_frames, report_wall, fps, report_steps, report_wall > 0 ? report_steps / report_wall : 0,
+            report_frames ? report_steps * 1000.0 / report_frames : 0);
+    report_frames = 0;
+    report_wall = report_steps = 0;
+    report_since_ns = now_ns;
+}
+
+void runtime_frame_step_update(uint64_t now_ns) {
+    if (!frame_step_data || !now_ns) return;
+    frame_step_report(now_ns);
+    uint32_t pinned = atomic_load_explicit(&pinned_step_us, memory_order_relaxed);
+    if (pinned) {   /* diagnostics: keep the game's word at the pinned length and report it like real time */
+        double step = pinned / 1e6;
+        atomic_store_explicit(frame_step_data, frame_step_bits((float)step), memory_order_release);
+        if (last_present_ns) {
+            double dt = (double)(now_ns - last_present_ns) * 1e-9;
+            if (dt > 0.0001 && dt < 0.25) { report_frames++; report_wall += dt; report_steps += step; }
+        }
+        last_present_ns = now_ns;
+        return;
+    }
+    if (!last_present_ns) { last_present_ns = now_ns; return; }
+    double dt = (double)(now_ns - last_present_ns) * 1e-9;
+    last_present_ns = now_ns;
+    if (dt > 0.25 || dt < 0.001) { frame_sample_count = frame_sample_next = 0; return; }
+    if (dt < 1.0 / 120.0) dt = 1.0 / 120.0;
+    if (dt > 1.0 / 15.0) dt = 1.0 / 15.0;
+    frame_samples[frame_sample_next++ % 5] = dt;
+    if (frame_sample_count < 5) frame_sample_count++;
+    double sum = 0;
+    for (unsigned i = 0; i < frame_sample_count; i++) sum += frame_samples[i];
+    double step = sum / frame_sample_count;
+    atomic_store_explicit(frame_step_data, frame_step_bits((float)step), memory_order_release);
+    report_frames++;
+    report_wall += dt;
+    report_steps += step;
+}
+
+/* The TotK host hooks the shared graphics layer and the input keys call keep their names and answer "off". */
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+/* Key 3: cycle the picture. PLA's canvas and output size are baked into the game (1920x1080, no patch changes them), so
+   the picture option this port has is the present: a 1:1 blit, or the MetalFX output scaler that draws the 1080p picture
+   at the window size (a 2K/4K display) instead of stretching it bilinearly. The HUD reads the same state. */
+int runtime_output_mode_cycle(void) {
+    extern int mfxup_output_enabled(void);
+    extern void dm_gfx_set_flag(const char *name, int value);
+    int on = mfxup_output_enabled();
+    dm_gfx_set_flag("mfx_output", on ? 0 : 1);
+    dm_gfx_set_flag("mfx_upscale", on ? 0 : 1);   /* the present gate requires both (see nvn_mtl.m mfxup_output); the scene-stage upscale stays idle while the canvas equals the render size */
+    fprintf(stderr, "[pla] key 3: 画质：%s\n", on ? "关闭 MetalFX 超分（1:1 输出）" : "MetalFX 超分（1080p -> 窗口）");
+    return 1;
+}
+int runtime_aspect_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_SSBU)
+#include "game_patches.h"
+#include "game_version.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdatomic.h>
+#include <pthread.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+
+/* Super Smash Bros. Ultimate 13.0.2: the docked render size (Q45, below) is the only game-code patch. Mario's fork patched
+   its render size, render target pool and scene size pick at Mario addresses and found the camera for key 4 by Mario's
+   vtable (games/smo/runtime/game_patches.c, smo_aspect.c); none of that applies here, so the other hooks the shared
+   graphics layer, the input keys and the panel call answer "off" until Smash has its own. Every patch checks the original
+   instruction before it writes, as CONTRIBUTING.md asks. */
+/* GPU paths the graphics layer keeps isolated until their standalone probe passes (nvn_mtl.m gpu_path_on). Smash needs
+   these; each one's probe passed on this host before it was switched on here (an explicit value in the environment wins):
+     TOTK_GPU_MIDCLEAR  probe-gpu-midclear 23.10.: 9,216 checks (masked, scissored colour clears inside a pass, two
+                        colour targets and depth); Smash clears scissored inside its passes from frame 2 on. */
+static const char *const probed_gpu_paths[] = {"TOTK_GPU_MIDCLEAR"};
+
+/* Q45, docked render size (TOTK_RENDER_RES=<w>x<h>; unset: 1920x1080 as shipped). Where 13.0.2 takes its sizes from
+   (disassembly + TOTK_SIZE_CHAIN, 2026-10-23):
+   A  main+0x3743f48 puts 1920 | 1920 << 32 into the configuration (+4, +8) that main+0x35a3d30 hands to the render
+      pipeline setup main+0x36124a0; all twelve 1920x1080 textures made at boot come from there (scene targets and the
+      three swapchain textures, chain ... <- main+0x3615e10 <- main+0x35a3fbc <- main+0x3743f64). The height follows from
+      the width. The constant is a bitmask immediate that 2560 is not, so the three instructions that store it become
+      mov w8 + two 32-bit stores (x9, which the shipped code used as the address, is not read afterwards).
+   B  the screen size the frame is drawn at, docked: main+0x3614ad4 (pipeline setup) and main+0x37cb7c4 (the game's
+      OperationModeChanged handler, message 0x1e) write width | height << 32 to the graphics object (+0x30) and send
+      event 0xe with the same size (main+0x3614b08, main+0x37cb7f8); main+0x3741444 does the same; main+0x374384c gives
+      nuGraphics its first size and main+0x37438d4 stores 1920.0f / 1080.0f into four globals. In handheld mode (measured
+      with TOTK_OPERATION_MODE=handheld) the targets stay 1920x1080 and the final copy reads a 1280x720 part of them
+      (c3[21] = 0.6667), so this size and the target size above are separate.
+   C  the window crop (main+0x374795c / 0x3747968; nvnWindowSetCrop at main+0x3747994), 1920x1080 docked.
+   D  main+0x363c5c4 turns the screen width into an index (1280 -> 1, 1920 -> 2); compared with the new width instead.
+   E  other docked 1920x1080 values: main+0x378e8a8 is the UI's size when the byte main+0x593b8d4 is set (else it takes
+      the screen size from main+0x523d480); main+0x36e4cd8 and main+0x35b407c are object defaults whose use is not traced.
+   SSBU_RES_SITES=<letters> (diagnostics) patches only those groups; default all. Every word is checked first.
+   The addresses here are 13.0.2's. 13.0.5 (game_version.h; measured on a 13.0.5 dump, 27.10.) has 0x9b0 bytes more code
+   before main+0x35b407c: every site from there on sits RES_SHIFT later with the same words. The J sites at
+   main+0x1534e18 / 0x153c348 stay where they are, but their adrp words name a page further (J1_X11 ...). */
+#if defined(SSBU_GAME_V1305)
+#define RES_SHIFT 0x9b0u
+#define J1_X11 0xb00179ebu
+#define J1_X10 0xd00179eau
+#define J2_X11 0xb00179abu
+#define J2_X10 0xd00179aau
+#else
+#define RES_SHIFT 0u
+#define J1_X11 0x900179ebu
+#define J1_X10 0xb00179eau
+#define J2_X11 0x900179abu
+#define J2_X10 0xb00179aau
+#endif
+#define RES_AT(off) ((off) >= 0x35b407cu ? (off) + RES_SHIFT : (off))
+static unsigned g_res_w, g_res_h;   /* 0 = shipped */
+static uint8_t *g_main_base;
+/* G  the other render targets (80 of the 92 the pipeline makes at boot, the game picture 7883 among them) take their size
+      from framebuffer records of the loaded render pipeline data ({name, width +8, height +0xc, ...}: FB_MAIN, DEPTH_MAIN,
+      OffscreenFB 1280x720, FB_BLEND_64 240x135 ...). Measured 23.10. (TOTK_SIZE_CHAIN=all, docked): 1920x1080 x8,
+      960x540 x10, 480x270 x15, 240x135 x5, 720x405, 1280x720 x2, 120x67 x2, 120x62 x2, 480x240, 60x33, 30x16, squares.
+      With the screen at 2560x1440 and these at 1920x1080 the title was drawn enlarged and cut off (run 452). Scaling the
+      copy the target is made from (a vtable shim on main+0x37db450, run 454) grew the targets, but the passes kept their
+      960x540 / 1920x1080 viewports; so the records themselves are scaled. Three record kinds copy width and height into
+      the descriptor, each with four instructions whose scratch register is written first and dead afterwards:
+      main+0x3821ee0 (record x22, scratch w9), main+0x3822010 (x19, w8), main+0x38220d0 (x19, w9). Each becomes
+      ldr xS, #8; br xS; .quad shim. The shim keeps the caller-saved registers, flags and vector registers, has
+      ssbu_rec_scale scale the record once (a record seen again is not scaled twice), replays the four instructions and
+      jumps back. */
+void *ssbu_rec_thunk, *ssbu_rec_back[3];
+#define REC_SHIM(n, rec, s) \
+    ".p2align 2\n.globl _ssbu_rec_shim" #n "\n_ssbu_rec_shim" #n ":\n" \
+    "  sub sp, sp, #0x220\n  stp x0, x1, [sp]\n  stp x2, x3, [sp, #0x10]\n  stp x4, x5, [sp, #0x20]\n  stp x6, x7, [sp, #0x30]\n" \
+    "  stp x8, x9, [sp, #0x40]\n  stp x10, x11, [sp, #0x50]\n  stp x12, x13, [sp, #0x60]\n  stp x14, x15, [sp, #0x70]\n" \
+    "  stp x16, x17, [sp, #0x80]\n  mrs x0, nzcv\n  stp x30, x0, [sp, #0x90]\n" \
+    "  stp q0, q1, [sp, #0xa0]\n  stp q2, q3, [sp, #0xc0]\n  stp q4, q5, [sp, #0xe0]\n  stp q6, q7, [sp, #0x100]\n" \
+    "  stp q16, q17, [sp, #0x120]\n  stp q18, q19, [sp, #0x140]\n  stp q20, q21, [sp, #0x160]\n  stp q22, q23, [sp, #0x180]\n" \
+    "  stp q24, q25, [sp, #0x1a0]\n  stp q26, q27, [sp, #0x1c0]\n  stp q28, q29, [sp, #0x1e0]\n  stp q30, q31, [sp, #0x200]\n" \
+    "  mov x0, " #rec "\n  adrp x16, _ssbu_rec_thunk@PAGE\n  ldr x16, [x16, _ssbu_rec_thunk@PAGEOFF]\n  blr x16\n" \
+    "  ldp q30, q31, [sp, #0x200]\n  ldp q28, q29, [sp, #0x1e0]\n  ldp q26, q27, [sp, #0x1c0]\n  ldp q24, q25, [sp, #0x1a0]\n" \
+    "  ldp q22, q23, [sp, #0x180]\n  ldp q20, q21, [sp, #0x160]\n  ldp q18, q19, [sp, #0x140]\n  ldp q16, q17, [sp, #0x120]\n" \
+    "  ldp q6, q7, [sp, #0x100]\n  ldp q4, q5, [sp, #0xe0]\n  ldp q2, q3, [sp, #0xc0]\n  ldp q0, q1, [sp, #0xa0]\n" \
+    "  ldp x30, x0, [sp, #0x90]\n  msr nzcv, x0\n  ldp x16, x17, [sp, #0x80]\n  ldp x14, x15, [sp, #0x70]\n" \
+    "  ldp x12, x13, [sp, #0x60]\n  ldp x10, x11, [sp, #0x50]\n  ldp x8, x9, [sp, #0x40]\n  ldp x6, x7, [sp, #0x30]\n" \
+    "  ldp x4, x5, [sp, #0x20]\n  ldp x2, x3, [sp, #0x10]\n  ldp x0, x1, [sp]\n  add sp, sp, #0x220\n" \
+    "  ldr w" #s ", [" #rec ", #8]\n  str w" #s ", [sp, #0x4b8]\n  ldr w" #s ", [" #rec ", #0xc]\n  str w" #s ", [sp, #0x4bc]\n" \
+    "  adrp x" #s ", _ssbu_rec_back@PAGE\n  add x" #s ", x" #s ", _ssbu_rec_back@PAGEOFF\n  ldr x" #s ", [x" #s ", #" #n "*8]\n  br x" #s "\n"
+__asm__(".text\n" REC_SHIM(0, x22, 9) REC_SHIM(1, x19, 8) REC_SHIM(2, x19, 9));
+void ssbu_rec_shim0(void), ssbu_rec_shim1(void), ssbu_rec_shim2(void);
+static const uint32_t *g_rec_seen[512];
+static unsigned g_rec_n, g_rec_scaled, g_rec_kept;
+static pthread_mutex_t g_rec_lock = PTHREAD_MUTEX_INITIALIZER;
+/* SSBU_NRPD_DUMP=<file> (diagnostic): at the first record, before it is scaled, the loaded pipeline data written to <file>:
+   from 0x10 before an "NRPD" magic found within 8 MiB before the record, else (as in 13.0.2, run 459) from 1 MiB before
+   it, about 2 MiB, read with mach_vm_read_overwrite up to the first unreadable page. */
+static void nrpd_dump(const uint32_t *rec) {
+    const char *path = getenv("SSBU_NRPD_DUMP"); if (!path) return;
+    static uint8_t buf[1 << 16];
+    uintptr_t at = (uintptr_t)rec & ~(uintptr_t)0xffff, hbss = 0; int k = 0;
+    for (; k < 128 && !hbss; k++, at -= sizeof buf) {
+        mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), at, sizeof buf, (mach_vm_address_t)(uintptr_t)buf, &got) != KERN_SUCCESS) break;
+        for (size_t j = (sizeof buf - 0x14) / 4 + 1; j-- > 0; ) {   /* 4-aligned offsets, highest first */
+            size_t i = j * 4;
+            if (at + i <= (uintptr_t)rec && !memcmp(buf + i, "NRPD", 4)) { hbss = at + i >= 0x10 ? at + i - 0x10 : at + i; break; }
+        }
+    }
+    if (!hbss) {   /* no magic: the window from 1 MiB before the record */
+        fprintf(stderr, "[ssbu] NRPD dump: no NRPD magic in %d KiB readable before %p; dumping from -1 MiB\n", k * 64, (void *)rec);
+        hbss = ((uintptr_t)rec & ~(uintptr_t)0xffff) - (1u << 20);
+    }
+    FILE *f = fopen(path, "wb"); if (!f) return;
+    size_t total = 0;
+    for (uintptr_t p = hbss; total < (2u << 20) + 0x10000; p += sizeof buf) {
+        mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), p, sizeof buf, (mach_vm_address_t)(uintptr_t)buf, &got) != KERN_SUCCESS || !got) break;
+        fwrite(buf, 1, got, f); total += got;
+    }
+    fclose(f);
+    fprintf(stderr, "[ssbu] NRPD dump: header at %p, first record at +%#lx, %zu bytes -> %s\n", (void *)hbss, (unsigned long)((uintptr_t)rec - hbss), total, path);
+}
+/* The framebuffer sizes that follow the screen: every non-square size from 16x8 to 1920x1080 (measured list above plus
+   480x240 and 120x62, which the game's own scaled viewports fill, see H). Squares (shadow, reflection, result portraits)
+   and the 10x1 / 4x4 helpers keep their size. */
+static int screen_shape(double w, double h) {
+    return w != h && w >= 16 && h >= 8 && w <= 1920 && h <= 1080;
+}
+/* H  viewports: the passes draw at viewports stored as float records in the same data, {name, x, y, w, h, 0.0, 1.0,
+      u32 +0x20, byte +0x24} (dump of run 459: 306; 1920x1080, 960x540, 1280x720 x109, 640,0,640,720 for the right half
+      of the 1280x720 offscreen target, 512x512 shadows ...). main+0x3834fbc makes a nu::ViewportPlug from a record
+      (scale 1.0 at +0xd0); its bind (main+0x386d1f0) multiplies the rectangle by that scale. Plugs that the game scales
+      (I below) and plugs it never scales both draw into the same scaled targets, so with I making the game's scale 1.0
+      at the new size, every record whose x+w by y+h follows the screen (screen_shape) is scaled like the framebuffer
+      records (runs 461/462: scaling all of them without I gave 3413x1920 for the game-scaled ones, scaling only some
+      left 960x540 viewports in 1280x720 targets). Searched once, in the 1 MiB after the first framebuffer record (they
+      lay at +0x61b0 .. +0xad170 of it), readable pages only.
+   I  the game's own viewport scale: main+0x3611f40 sets plug scale = screen size / (1920.0, 1080.0) (rodata
+      main+0x4471d58 / main+0x44718ac, read by eight other places too) for the plugs it keeps (11 of 14 MainViewport,
+      FinalViewport, Blend16Viewport ...: 1.333 at 2560x1440, SSBU_VP_LOG run 465). Its two divisors become the new size:
+      the adrp / ldr s1 pairs at main+0x3611f60 / 0x3611f68 and 0x3611f6c / 0x3611f74 turn into mov w10, #<float>;
+      fmov s1, w10 (x10 is loaded anew at main+0x3611f90). The other scale, main+0x3618af0 (screen / the float globals
+      that B sets, times the dynamic-resolution factor), is 1.0 already. */
+static unsigned g_vp_scaled, g_vp_kept;
+static void scale_viewports(const uint32_t *rec0) {
+    static uint8_t buf[1 << 20];
+    uintptr_t from = (uintptr_t)rec0 & ~(uintptr_t)0xffff; size_t len = 0;
+    while (len < sizeof buf) {   /* readable 64 KiB pieces, up to the first that is not */
+        mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), from + len, 1 << 16, (mach_vm_address_t)(uintptr_t)(buf + len), &got) != KERN_SUCCESS || got != 1 << 16) break;
+        len += 1 << 16;
+    }
+    for (size_t i = 0; i + 0x28 <= len; i += 8) {
+        int64_t rel; float f[6]; memcpy(&rel, buf + i, 8); memcpy(f, buf + i + 8, 24);
+        if (rel <= 0 || rel >= 0x400 || f[4] != 0.0f || f[5] != 1.0f) continue;
+        if (f[0] < 0 || f[1] < 0 || f[2] <= 0 || f[3] <= 0 || f[0] + f[2] > 4096 || f[1] + f[3] > 4096) continue;
+        if (f[0] != (float)(int)f[0] || f[1] != (float)(int)f[1] || f[2] != (float)(int)f[2] || f[3] != (float)(int)f[3]) continue;
+        size_t k = 0;   /* the name: printable and ended inside the window */
+        if (i + rel + 64 > len) continue;
+        while (k < 64 && buf[i + rel + k] >= 32 && buf[i + rel + k] < 127) k++;
+        if (!k || buf[i + rel + k]) continue;
+        if (!screen_shape(f[0] + f[2], f[1] + f[3])) { g_vp_kept++; continue; }
+        float *v = (float *)(from + i + 8), sx = (float)g_res_w / 1920.0f, sy = (float)g_res_h / 1080.0f;
+        v[0] *= sx; v[1] *= sy; v[2] *= sx; v[3] *= sy; g_vp_scaled++;
+        if (getenv("SSBU_RES_LOG") && g_vp_scaled <= 400) fprintf(stderr, "[ssbu] viewport %s %g,%g %gx%g -> %g,%g %gx%g\n", (const char *)buf + i + rel, f[0], f[1], f[2], f[3], v[0], v[1], v[2], v[3]);
+    }
+    fprintf(stderr, "[ssbu] viewports: %u scaled, %u kept (records after %p)\n", g_vp_scaled, g_vp_kept, (const void *)rec0);
+}
+static void ssbu_rec_scale(uint32_t *rec) {
+    { static int dumped; if (!dumped) { dumped = 1; nrpd_dump(rec); if (strchr(getenv("SSBU_RES_SITES") ? getenv("SSBU_RES_SITES") : "H", 'H')) scale_viewports(rec); } }
+    pthread_mutex_lock(&g_rec_lock);
+    unsigned i = 0; while (i < g_rec_n && g_rec_seen[i] != rec) i++;
+    if (i < g_rec_n || g_rec_n == 512) { pthread_mutex_unlock(&g_rec_lock); if (i == 512) runtime_fail("render size: more than 512 pipeline records"); return; }
+    g_rec_seen[g_rec_n++] = rec;
+    uint32_t w = rec[2], h = rec[3];
+    int screen = screen_shape(w, h);
+    if (screen) { rec[2] = (w * g_res_w + 960) / 1920; rec[3] = (h * g_res_h + 540) / 1080; g_rec_scaled++; } else g_rec_kept++;
+    pthread_mutex_unlock(&g_rec_lock);
+    if (getenv("SSBU_RES_LOG")) fprintf(stderr, "[ssbu] pipeline record %p %ux%u %s %ux%u\n", (void *)rec, w, h, screen ? "->" : "kept", rec[2], rec[3]);
+}
+/* SSBU_VP_LOG=1 (diagnostic): nu::ViewportPlug's bind (vtable 0x526f6e8 slot +0x10, main+0x386d1f0) logs each plug once:
+   name (libc++ string at +0x68), rectangle (+0xa0), kind (+0xc8) and the scale it is multiplied by (+0xd0). */
+void *ssbu_vp_orig, *ssbu_vp_log_thunk;
+__asm__(".text\n.p2align 2\n.globl _ssbu_vp_shim\n_ssbu_vp_shim:\n"
+        "  stp x29, x30, [sp, #-48]!\n  mov x29, sp\n  stp x0, x1, [sp, #16]\n  str x8, [sp, #32]\n"
+        "  adrp x16, _ssbu_vp_log_thunk@PAGE\n  ldr x16, [x16, _ssbu_vp_log_thunk@PAGEOFF]\n  blr x16\n"
+        "  ldp x0, x1, [sp, #16]\n  ldr x8, [sp, #32]\n  ldp x29, x30, [sp], #48\n"
+        "  adrp x16, _ssbu_vp_orig@PAGE\n  ldr x16, [x16, _ssbu_vp_orig@PAGEOFF]\n  br x16\n");
+void ssbu_vp_shim(void);
+static void ssbu_vp_log(const uint8_t *plug) {
+    static struct { const void *p; float rs[6]; } seen[1024]; static unsigned n, lines; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    float rs[6]; memcpy(rs, plug + 0xa0, 16); memcpy(rs + 4, plug + 0xd0, 8);
+    pthread_mutex_lock(&mu); unsigned i = 0; while (i < n && seen[i].p != plug) i++;
+    int changed = i == n ? n < 1024 : memcmp(seen[i].rs, rs, sizeof rs) != 0;
+    if (changed) { if (i == n) seen[n++].p = plug; memcpy(seen[i].rs, rs, sizeof rs); }
+    int say = changed && lines < 800; if (say) lines++;
+    pthread_mutex_unlock(&mu);
+    if (!say) return;
+    char name[64] = ""; uint8_t b0 = plug[0x68];
+    if (!(b0 & 1)) { size_t l = b0 >> 1; if (l > 22) l = 22; memcpy(name, plug + 0x69, l); name[l] = 0; }
+    else { const char *p; uint64_t l; memcpy(&l, plug + 0x70, 8); memcpy(&p, plug + 0x78, 8); if (l > 63) l = 63; if (p) { memcpy(name, p, l); name[l] = 0; } }
+    uint32_t kind; memcpy(&kind, plug + 0xc8, 4);
+    extern uint64_t g_frame_pub;
+    fprintf(stderr, "[ssbu] viewport plug F%llu %p %s kind %u rect %g,%g %gx%g scale %g x %g\n", (unsigned long long)g_frame_pub, (const void *)plug, name, kind, rs[0], rs[1], rs[2], rs[3], rs[4], rs[5]);
+}
+static void patch_render_res(Module *m) {
+    if (getenv("SSBU_VP_LOG")) {
+        uint64_t slot; memcpy(&slot, m->base + 0x526f6f8, 8);
+        if (slot != (uint64_t)(uintptr_t)(m->base + 0x386d1f0)) runtime_fail("SSBU_VP_LOG needs the 13.0.2 viewport plug vtable");
+        ssbu_vp_orig = m->base + 0x386d1f0; ssbu_vp_log_thunk = runtime_hle_wrap_named((void *)ssbu_vp_log, "ssbu viewport plug log");
+        uint64_t shim = (uint64_t)(uintptr_t)ssbu_vp_shim; memcpy(m->base + 0x526f6f8, &shim, 8);
+    }
+    const char *e = getenv("TOTK_RENDER_RES"); char tail;
+    if (!e || !*e || !strcmp(e, "0") || !strcmp(e, "1920x1080")) return;
+    unsigned w, h;
+    if (sscanf(e, "%ux%u%c", &w, &h, &tail) != 2 || w < 1280 || h < 720 || w > 3840 || h > 2160 || w * 9 != h * 16)
+        runtime_fail("TOTK_RENDER_RES must be a 16:9 <w>x<h> between 1280x720 and 3840x2160");
+    union { float f; uint32_t u; } fw = {(float)w}, fh = {(float)h};
+    if ((fw.u & 0xffff) || (fh.u & 0xffff)) runtime_fail("TOTK_RENDER_RES: width and height must be exact in the upper half of a float (2560x1440 is)");
+    enum { MOVZ_W, MOVZ_X, MOVK_X32, MOVZ_W16, CMP_W, STR_W_SP, FMOV_S_W };
+    enum { V_W, V_H, V_FW, V_FH, V_SP354, V_SP358 };
+    static const struct { char group; uint32_t off, shipped; unsigned kind, reg, val; } site[] = {
+        {'A', 0x3743f48, 0xb2190fe8, MOVZ_W, 8, V_W},        /* mov x8, #0x78000000780 -> mov w8, #w */
+        {'A', 0x3743f4c, 0x910957e9, STR_W_SP, 8, V_SP354},  /* add x9, sp, #0x255     -> str w8, [sp, #0x354] */
+        {'A', 0x3743f5c, 0xf80ff128, STR_W_SP, 8, V_SP358},  /* stur x8, [x9, #0xff]   -> str w8, [sp, #0x358] */
+        {'B', 0x3614ad4, 0xd280f008, MOVZ_X, 8, V_W}, {'B', 0x3614ad8, 0xf2c08708, MOVK_X32, 8, V_H},
+        {'B', 0x3614b08, 0x52808717, MOVZ_W, 23, V_H}, {'B', 0x3614b0c, 0xf2c0f016, MOVK_X32, 22, V_W},
+        {'B', 0x37cb7c4, 0xd280f008, MOVZ_X, 8, V_W}, {'B', 0x37cb7c8, 0xf2c08708, MOVK_X32, 8, V_H},
+        {'B', 0x37cb7f8, 0x52808716, MOVZ_W, 22, V_H}, {'B', 0x37cb7fc, 0xf2c0f015, MOVK_X32, 21, V_W},
+        {'B', 0x3741444, 0x52808715, MOVZ_W, 21, V_H}, {'B', 0x3741448, 0x32190ff6, MOVZ_W, 22, V_W},
+        {'B', 0x374384c, 0xd280f008, MOVZ_X, 8, V_W}, {'B', 0x3743860, 0xf2c08708, MOVK_X32, 8, V_H},
+        {'B', 0x37438d4, 0x52a89e09, MOVZ_W16, 9, V_FW}, {'B', 0x37438e0, 0x52a890ea, MOVZ_W16, 10, V_FH},
+        {'C', 0x374795c, 0x32190fe9, MOVZ_W, 9, V_W}, {'C', 0x3747968, 0x52808709, MOVZ_W, 9, V_H},
+        {'D', 0x363c5c4, 0x711e011f, CMP_W, 8, V_W},
+        {'E', 0x378e8a8, 0x32190fe8, MOVZ_W, 8, V_W}, {'E', 0x378e8bc, 0x52808708, MOVZ_W, 8, V_H},
+        {'E', 0x36e4cd8, 0x32190fe8, MOVZ_W, 8, V_W}, {'E', 0x36e4cdc, 0x52808709, MOVZ_W, 9, V_H},
+        {'E', 0x35b407c, 0xd280f00b, MOVZ_X, 11, V_W}, {'E', 0x35b4080, 0xf2c0870b, MOVK_X32, 11, V_H},
+        {'I', 0x3611f60, 0x9000730a, MOVZ_W16, 10, V_FW}, {'I', 0x3611f68, 0xbd4d5941, FMOV_S_W, 1, 10},   /* adrp x10; ldr s1, [x10, #0xd58] */
+        {'I', 0x3611f6c, 0x9000730a, MOVZ_W16, 10, V_FH}, {'I', 0x3611f74, 0xbd48ad41, FMOV_S_W, 1, 10},   /* adrp x10; ldr s1, [x10, #0x8ac] */
+    };
+    const char *groups = getenv("SSBU_RES_SITES"); if (!groups || !*groups) groups = "ABCDEGHIJ";
+    static const struct { uint32_t off, shipped[4]; unsigned scratch; void (*shim)(void); } rec_site[] = {
+        {0x3821ee0, {0xb9400ac9, 0xb904bbe9, 0xb9400ec9, 0xb904bfe9}, 9, ssbu_rec_shim0},   /* ldr w9,[x22,#8]; str w9,[sp,#0x4b8]; ldr w9,[x22,#0xc]; str w9,[sp,#0x4bc] */
+        {0x3822010, {0xb9400a68, 0xb904bbe8, 0xb9400e68, 0xb904bfe8}, 8, ssbu_rec_shim1},   /* the same with x19, w8 */
+        {0x38220d0, {0xb9400a69, 0xb904bbe9, 0xb9400e69, 0xb904bfe9}, 9, ssbu_rec_shim2},   /* the same with x19, w9 */
+    };
+    /* J  the UI's own factor for the screen: three places choose 1.0 when the UI width (main+0x523d480, the screen width)
+          is 1920 or the byte main+0x593b8d4 is set, else 0.6667 (rodata main+0x4470ed0, the handheld 1280/1920). At 2560
+          that gave 0.6667: the title logo's stencil mask (drawn from the UI's pixel rectangle) covered only the top-left
+          quarter, so "SUPER SMASH BROS." ended at x = 1280 (runs 452-468), and a hidden element's empty scissor sat at
+          640,360 instead of 1280,720 (title466). The value is computed instead, equal to the shipped one at 1920 and 1280:
+          main+0x378ed28 (UI pixel rectangles, scissor and mask): width / 1920; main+0x1534e18 and main+0x153c348 (shader
+          constants: rectangle * factor / 1920.0, a coordinate in the allocated buffers): width / the new width. */
+    uint32_t hw = fw.u >> 16;
+    struct { uint32_t off; unsigned n; uint32_t shipped[9], code[9]; } ui_site[] = {
+        {0x378ed28, 7, {0x1e2e1001, 0x711e017f, 0x1a9f17eb, 0x2a0b014a, 0x7200015f, 0xd000670a, 0xbd4ed140},
+                       /* scvtf s0, w11; mov w11, #1920.0f; fmov s1, w11; fdiv s0, s0, s1; fmov s1, #1.0; tst w10, #1; nop */
+                       {0x1e220160, 0x52a89e0b, 0x1e270161, 0x1e211800, 0x1e2e1001, 0x7200015f, 0xd503201f}},
+        {0x1534e18, 9, {J1_X11, 0xbd4ed160, 0x711e015f, J1_X10, 0xbd4d5944, J1_X10, 0x1e2e1001, 0xbd48ad45, 0x1a9f17ea},
+                       /* scvtf s0, w10; mov w11, #<w>.0f; fmov s3, w11; (adrp x10; ldr s4); fdiv s0, s0, s3; (fmov s1, #1.0; ldr s5); mov w10, wzr */
+                       {0x1e220140, 0x52a0000b | hw << 5, 0x1e270163, J1_X10, 0xbd4d5944, 0x1e231800, 0x1e2e1001, 0xbd48ad45, 0x2a1f03ea}},
+        {0x153c348, 9, {J2_X11, 0xbd4ed160, 0x711e015f, J2_X10, 0xbd4d5944, J2_X10, 0x1e2e1001, 0xbd48ad45, 0x1a9f17ea},
+                       {0x1e220140, 0x52a0000b | hw << 5, 0x1e270163, J2_X10, 0xbd4d5944, 0x1e231800, 0x1e2e1001, 0xbd48ad45, 0x2a1f03ea}},
+    };
+    for (size_t i = 0; i < 3; i++)
+        if (memcmp(m->base + RES_AT(ui_site[i].off), ui_site[i].shipped, 4 * ui_site[i].n)) {
+            fprintf(stderr, "[ssbu] render size: the UI factor at main+%#x is not the " TOTK_GAME_VERSION " code\n", RES_AT(ui_site[i].off));
+            runtime_fail("TOTK_RENDER_RES needs the " TOTK_GAME_VERSION " instructions it replaces");
+        }
+    for (size_t i = 0; i < 3; i++)
+        if (memcmp(m->base + RES_AT(rec_site[i].off), rec_site[i].shipped, 16)) {
+            fprintf(stderr, "[ssbu] render size: pipeline record copy at main+%#x is not the " TOTK_GAME_VERSION " code\n", RES_AT(rec_site[i].off));
+            runtime_fail("TOTK_RENDER_RES needs the " TOTK_GAME_VERSION " instructions it replaces");
+        }
+    for (size_t i = 0; i < sizeof site / sizeof *site; i++) {
+        uint32_t word; memcpy(&word, m->base + RES_AT(site[i].off), 4);
+        if (word != site[i].shipped) {
+            fprintf(stderr, "[ssbu] render size main+%#x: found %08x expected %08x\n", RES_AT(site[i].off), word, site[i].shipped);
+            runtime_fail("TOTK_RENDER_RES needs the " TOTK_GAME_VERSION " instructions it replaces");
+        }
+    }
+    if (strchr(groups, 'G')) {
+        ssbu_rec_thunk = runtime_hle_wrap_named((void *)ssbu_rec_scale, "ssbu pipeline record scale");
+        for (size_t i = 0; i < 3; i++) {
+            uint32_t s = rec_site[i].scratch, code[2] = {0x58000040u | s, 0xd61f0000u | s << 5};   /* ldr xS, #8; br xS */
+            uint64_t to = (uint64_t)(uintptr_t)rec_site[i].shim;
+            ssbu_rec_back[i] = m->base + RES_AT(rec_site[i].off) + 16;
+            memcpy(m->base + RES_AT(rec_site[i].off), code, 8); memcpy(m->base + RES_AT(rec_site[i].off) + 8, &to, 8);
+        }
+    }
+    unsigned n = 0;
+    if (strchr(groups, 'J'))
+        for (size_t i = 0; i < 3; i++) { memcpy(m->base + RES_AT(ui_site[i].off), ui_site[i].code, 4 * ui_site[i].n); n += ui_site[i].n; }
+    for (size_t i = 0; i < sizeof site / sizeof *site; i++) {
+        if (!strchr(groups, site[i].group)) continue;
+        unsigned v = site[i].kind == FMOV_S_W ? site[i].val : site[i].val == V_W ? w : site[i].val == V_H ? h : site[i].val == V_FW ? fw.u >> 16
+                   : site[i].val == V_FH ? fh.u >> 16 : site[i].val == V_SP354 ? 0x354 : 0x358, r = site[i].reg;
+        uint32_t word = site[i].kind == MOVZ_W ? 0x52800000u | v << 5 | r : site[i].kind == MOVZ_X ? 0xd2800000u | v << 5 | r
+                      : site[i].kind == MOVK_X32 ? 0xf2c00000u | v << 5 | r : site[i].kind == MOVZ_W16 ? 0x52a00000u | v << 5 | r
+                      : site[i].kind == CMP_W ? 0x7100001fu | v << 10 | r << 5 : site[i].kind == FMOV_S_W ? 0x1e270000u | v << 5 | r
+                      : 0xb90003e0u | (v / 4) << 10 | r;
+        memcpy(m->base + RES_AT(site[i].off), &word, 4); n++;
+    }
+    g_res_w = w; g_res_h = h;
+    fprintf(stderr, "[ssbu] docked render size %ux%u (shipped 1920x1080; TOTK_RENDER_RES), groups %s, %u instructions\n", w, h, groups, n);
+}
+
+void runtime_game_patches(Module *main_module) {
+    g_main_base = main_module->base;
+    for (size_t i = 0; i < sizeof probed_gpu_paths / sizeof *probed_gpu_paths; i++) setenv(probed_gpu_paths[i], "1", 0);
+    patch_render_res(main_module);
+    fprintf(stderr, "[ssbu] game patches: render size %s; probed GPU paths on: %zu\n", g_res_w ? "on" : "off", sizeof probed_gpu_paths / sizeof *probed_gpu_paths);
+}
+
+void runtime_frame_step_pin(double ms) { (void)ms; }
+/* SSBU_UI_LOG=<present> (diagnostic): at that present, the sizes the UI and the scales read: main+0x523d480 (int w, h),
+   main+0x593b8d4 (byte), main+0x5238178 (float x, y, the dynamic-resolution pair), main+0x744701c .. 0x7447028 (floats). */
+void runtime_frame_step_update(uint64_t now_ns) {
+    (void)now_ns;
+    static long at = -2, n; if (at == -2) { const char *e = getenv("SSBU_UI_LOG"); at = e ? atol(e) : -1; }
+    if (at < 0 || ++n != at || !g_main_base) return;
+    if (RES_SHIFT) { fprintf(stderr, "[ssbu] ui log: its addresses are 13.0.2's, not " TOTK_GAME_VERSION "'s\n"); return; }
+    int32_t ui[2]; uint8_t flag; float drs[2], base[4];
+    memcpy(ui, g_main_base + 0x523d480, 8); memcpy(&flag, g_main_base + 0x593b8d4, 1); memcpy(drs, g_main_base + 0x5238178, 8); memcpy(base, g_main_base + 0x744701c, 16);
+    fprintf(stderr, "[ssbu] ui log at present %ld: ui size %dx%d, flag 0x593b8d4 %u, drs %g x %g, floats 0x744701c.. %g %g %g %g\n", n, ui[0], ui[1], flag, drs[0], drs[1], base[0], base[1], base[2], base[3]);
+}
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return g_res_w ? (uint64_t)g_res_h << 32 | g_res_w : (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+int runtime_render_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }   /* no scene size override for the heaps (romfs.c) */
+uint64_t runtime_render_pool_extra(void) { return 0; }
+const char *runtime_picture_name(void) { return NULL; }   /* the shared wording for key 3 */
+const char *runtime_interp_name(void) { return NULL; }    /* the shared wording for key 2 */
+
+/* Key 3 (runtime/input.c): MetalFX upscales the finished picture to the window, on / off (Mario's key 3 without a bigger
+   render size: it works at the output stage only, so it needs nothing from the game). */
+int runtime_output_mode_cycle(void) {
+    extern int mfxup_enabled(void);
+    extern void dm_gfx_set_flag(const char *name, int value);
+    int next = !mfxup_enabled();
+    dm_gfx_set_flag("mfx_output", next);
+    dm_gfx_set_flag("mfx_upscale", next);
+    fprintf(stderr, "[ssbu] key 3: %s\n", next ? "MetalFX upscales the picture to the window" : "MetalFX off");
+    return 1;
+}
+
+/* Key 4 (picture shape) needs the game's camera projection; not found for Smash yet, so the panel shows it unavailable. */
+int runtime_aspect_toggle(void) { return 0; }
+int runtime_aspect_step(void) { return -1; }
+void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_TMNT)
+#include "game_patches.h"
+#include <stdint.h>
+
+/* TMNT has no verified game-address patches. Never apply another title's
+ * instruction or vtable edits to its main module. */
+void runtime_game_patches(Module *main_module) { (void)main_module; }
+void runtime_frame_step_pin(double ms) { (void)ms; }
+void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+int runtime_render_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_render_pool_extra(void) { return 0; }
+const char *runtime_picture_name(void) { return 0; }
+const char *runtime_interp_name(void) { return 0; }
+int runtime_output_mode_cycle(void) { return 0; }
+int runtime_aspect_toggle(void) { return 0; }
+int runtime_aspect_step(void) { return -1; }
+void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
+float runtime_aspect_now(void) { return 0; }
+#else
 #if defined(GAME_BY3)
 #include "game_patches.h"
 #include <libkern/OSCacheControl.h>
@@ -1422,6 +2885,7 @@ float runtime_aspect_now(void) { return 0; }
 int runtime_aspect_step(void) { return -1; }
 void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
 int runtime_aspect_toggle(void) { return 0; }
+#endif
 #endif
 #endif
 #endif

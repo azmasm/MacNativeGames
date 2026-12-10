@@ -24,17 +24,58 @@ typedef struct Decoder {
     int rate, channels;
     struct Decoder *next;
     pthread_mutex_t use_lock;
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+    struct Session *session;
+#endif
 } Decoder;
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+
+/* Super Smash Bros. Ultimate (SDK 8.2.1) also uses the C++ class nn::codec::HardwareOpusDecoder, whose methods read the
+   HardwareOpusDecoderType inside it directly instead of calling the functions replaced here (23.10., disassembly of the
+   SDK): IsInitialized tests +0 (the hwopus session object), GetSampleRate / GetChannelCount read +0x18 / +0x1c, Reset
+   only sets the byte at +0x28 (the next decode resets), and Finalize calls the session object's virtual slot 1 (release)
+   itself and clears the type. Its Finalize read the empty +0 and crashed (sdk+0x120e84). So initialize fills the type as
+   the SDK's does, with a host session object at +0 whose release finalizes the host decoder; a call to any other slot
+   stops with its number, and decode honours the reset byte. Layout: +0 session, +8 work buffer, +0x10 its size, +0x18
+   rate, +0x1c channels, +0x20 processing time, +0x28 reset pending. */
+typedef struct Session { void *const *vtable; const void *guest; } Session;
+static void finalize(void *guest);
+static void session_release(Session *s) { finalize((void *)s->guest); }
+#define SESSION_SLOT(n) static void session_slot##n(Session *s) { (void)s; fprintf(stderr, "[totk] hwopus session object: virtual slot %d called\n", n); runtime_fail("hwopus session call not implemented"); }
+SESSION_SLOT(0) SESSION_SLOT(2) SESSION_SLOT(3) SESSION_SLOT(4) SESSION_SLOT(5) SESSION_SLOT(6) SESSION_SLOT(7) SESSION_SLOT(8) SESSION_SLOT(9)
+SESSION_SLOT(10) SESSION_SLOT(11) SESSION_SLOT(12) SESSION_SLOT(13) SESSION_SLOT(14) SESSION_SLOT(15)
+static void *session_vtable[16];
+static pthread_once_t session_once = PTHREAD_ONCE_INIT;
+static void session_init(void) {
+    void *fn[16] = {session_slot0, session_release, session_slot2, session_slot3, session_slot4, session_slot5, session_slot6, session_slot7,
+                    session_slot8, session_slot9, session_slot10, session_slot11, session_slot12, session_slot13, session_slot14, session_slot15};
+    for (int i = 0; i < 16; i++) session_vtable[i] = runtime_hle_wrap_named(fn[i], i == 1 ? "hwopus session release" : "hwopus session slot");
+}
+enum { TYPE_SESSION = 0, TYPE_WORK = 8, TYPE_WORK_SIZE = 0x10, TYPE_RATE = 0x18, TYPE_CHANNELS = 0x1c, TYPE_TIME = 0x20, TYPE_RESET = 0x28, TYPE_SIZE = 0x30 };
+static void type_fill(void *guest, Session *s, void *work, size_t size, int rate, int channels) {
+    uint8_t *t = guest; dm_guest_write_prepare(t, TYPE_SIZE); memset(t, 0, TYPE_SIZE);
+    void *p = s; memcpy(t + TYPE_SESSION, &p, 8); memcpy(t + TYPE_WORK, &work, 8); uint64_t n = size; memcpy(t + TYPE_WORK_SIZE, &n, 8);
+    int32_t r = rate, c = channels; memcpy(t + TYPE_RATE, &r, 4); memcpy(t + TYPE_CHANNELS, &c, 4);
+}
+#endif
 static Decoder *decoders;
 static size_t decoder_count, decoder_high_water, decoder_created, decoder_finalized, decoder_reinitialized;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void decoder_stats(const char *event) { /* registry lock held */
+#if defined(GAME_PSV)
+    fprintf(stderr, "[psv-audio] Opus %s: active %zu, peak %zu, created %zu, finalized %zu, reinitialized %zu (dynamic registry)\n",
+#else
     fprintf(stderr, "[totk-audio] Opus %s: active %zu, peak %zu, created %zu, finalized %zu, reinitialized %zu (dynamic registry)\n",
+#endif
             event, decoder_count, decoder_high_water, decoder_created, decoder_finalized, decoder_reinitialized);
 }
 static int codec_trace(void) {
+#if defined(GAME_PSV)
+    const char *v = getenv("PSV_CODEC_TRACE");
+#else
     const char *v = getenv("TOTK_CODEC_TRACE");
+#endif
     return v && *v && strcmp(v, "0");
 }
 static Decoder *acquire(const void *guest) {
@@ -53,15 +94,30 @@ static int valid_format(int rate, int channels) {
 static size_t work_size(int rate, int channels, int option) {
     (void)option; if (!valid_format(rate, channels)) return 0;
     return (size_t)opus_decoder_get_size(channels) + 0x1000;   /* host keeps the state; the game's buffer is reserved but unused */
+#if defined(GAME_PSV)
+}
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+}
+/* SDK 8.2.1 (Super Smash Bros. Ultimate) has the two-argument form; the others match the later SDKs' names. */
+static size_t work_size2(int rate, int channels) { return work_size(rate, channels, 0); }
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 }
 static size_t work_size2(int rate, int channels) {
     return work_size(rate, channels, 0);
 #endif
 }
+#endif
 static unsigned initialize(void *guest, int rate, int channels, void *work, size_t size, int option) {
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+    (void)option;
+#else
     (void)work; (void)option;
+#endif
     if (!guest || !valid_format(rate, channels) || size < work_size(rate, channels, 0)) return R_INVALID;
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+    pthread_once(&session_once, session_init);
+#endif
     Decoder *d = calloc(1, sizeof *d);
     if (!d) runtime_fail("hardware Opus decoder allocation");
     int err = 0;
@@ -84,13 +140,25 @@ static unsigned initialize(void *guest, int rate, int channels, void *work, size
         old->dec = d->dec; old->rate = rate; old->channels = channels;
         decoder_reinitialized++;
         if (decoder_reinitialized == 1)
+#if defined(GAME_PSV)
+            fprintf(stderr, "[psv] hardware Opus decoder %p initialized again without Finalize: its slot is reused (logged once)\n", guest);
+#else
             fprintf(stderr, "[totk] hardware Opus decoder %p initialized again without Finalize: its slot is reused (logged once)\n", guest);
+#endif
         if (codec_trace()) decoder_stats("reinitialize");
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+        type_fill(guest, old->session, work, size, rate, channels);
+#endif
         pthread_mutex_unlock(&lock);
         opus_decoder_destroy(previous); release(old);
         pthread_mutex_destroy(&d->use_lock); free(d);
         return 0;
     }
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+    if (!(d->session = malloc(sizeof *d->session))) runtime_fail("hardware Opus session object");
+    *d->session = (Session){session_vtable, guest};
+    type_fill(guest, d->session, work, size, rate, channels);
+#endif
     d->next = decoders; decoders = d; decoder_count++; decoder_created++;
     int peak = decoder_count > decoder_high_water;
     if (peak) decoder_high_water = decoder_count;
@@ -111,6 +179,10 @@ static void finalize(void *guest) {
     if (codec_trace()) decoder_stats("finalize");
     pthread_mutex_unlock(&lock);
     opus_decoder_destroy(d->dec);
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+    dm_guest_write_prepare(guest, TYPE_SIZE); memset(guest, 0, TYPE_SIZE);   /* as the SDK's Finalize leaves it */
+    free(d->session);
+#endif
     release(d); pthread_mutex_destroy(&d->use_lock); free(d);
 }
 static int sample_rate(const void *guest) { Decoder *d = acquire(guest); int v = d->rate; release(d); return v; }
@@ -128,20 +200,39 @@ static unsigned decode(void *guest, size_t *consumed, int *samples, int16_t *out
     size_t capacity = out_size / (sizeof(int16_t) * (size_t)d->channels);
     if (capacity > INT_MAX) { release(d); return R_INVALID; }
     int max = (int)capacity;
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+    uint8_t *t = guest;
+    if (t[TYPE_RESET]) { opus_decoder_ctl(d->dec, OPUS_RESET_STATE); dm_guest_write_prepare(t + TYPE_RESET, 1); t[TYPE_RESET] = 0; }   /* the class's Reset */
+#endif
     dm_guest_write_prepare(out, out_size);
     int got = opus_decode(d->dec, in + 8, (opus_int32)n, out, max, 0);
+#if defined(GAME_PSV)
+    if (got < 0) { fprintf(stderr, "[psv] opus_decode: %s\n", opus_strerror(got)); release(d); return R_INVALID; }
+#else
     if (got < 0) { fprintf(stderr, "[totk] opus_decode: %s\n", opus_strerror(got)); release(d); return R_INVALID; }
+#endif
     opus_uint32 final = 0; opus_decoder_ctl(d->dec, OPUS_GET_FINAL_RANGE(&final));
+#if defined(GAME_PSV)
+    if (n && range && final != range) { fprintf(stderr, "[psv] Opus final range %#x != stream %#x\n", final, range); runtime_fail("Opus stream integrity"); }
+#else
     if (n && range && final != range) { fprintf(stderr, "[totk] Opus final range %#x != stream %#x\n", final, range); runtime_fail("Opus stream integrity"); }
+#endif
     *consumed = 8 + n; *samples = got; release(d); return 0;
 }
 
 void *runtime_codec_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
+#if defined(GAME_PSV)
+        {"_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEiii", work_size},
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
+        {"_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEiii", work_size},
+        {"_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEii", work_size2},
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         {"_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEii", work_size2},
 #endif
         {"_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEiii", work_size},
+#endif
         {"_ZN2nn5codec29InitializeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeEiiPvmi", initialize},
         {"_ZN2nn5codec27FinalizeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeE", finalize},
         {"_ZN2nn5codec32GetHardwareOpusDecoderSampleRateEPKNS0_23HardwareOpusDecoderTypeE", sample_rate},

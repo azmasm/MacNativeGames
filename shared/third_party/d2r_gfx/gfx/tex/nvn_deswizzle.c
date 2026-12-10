@@ -11,6 +11,11 @@
 #include "nvn_deswizzle.h"
 #include <string.h>
 
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+static uint32_t gob_off(uint32_t x, uint32_t y) {
+    return (x % 64 / 32) * 256 + (y % 8 / 2) * 64 + (x % 32 / 16) * 32 + (y % 2) * 16 + x % 16;
+}
+#else
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
 static uint32_t gob_off(uint32_t x, uint32_t y) {
     return (x % 64 / 32) * 256 + (y % 8 / 2) * 64 + (x % 32 / 16) * 32 + (y % 2) * 16 + x % 16;
@@ -32,6 +37,7 @@ static uint32_t gob_off(uint32_t x, uint32_t y) {
 static uint32_t gob_off(uint32_t x, uint32_t y) {
     return (x % 64 / 32) * 256 + (y % 8 / 2) * 64 + (x % 32 / 16) * 32 + (y % 2) * 16 + x % 16;
 }
+#endif
 #endif
 #endif
 #endif
@@ -97,6 +103,8 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
     return 0;
 }
 
+#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#else
 #if defined(GAME_DREAD)
 /* A region of one level / layer (slice z of a 3D level) written straight into the storage: hb block rows of wb bytes,
    starting at byte x0 of block row y0, from src with src_row bytes per block row. Block-linear storage is addressed per
@@ -123,6 +131,7 @@ int nvn_swizzle_region(const nvn_texdesc *d, unsigned level, unsigned layer, uin
     return 0;
 }
 
+#endif
 #endif
 int nvn_deswizzle(const nvn_texdesc *d, unsigned level, unsigned layer, const void *src, void *dst, size_t dst_pitch) {
     return move(d, level, layer, (uint8_t *)src, (uint8_t *)dst, dst_pitch, 1);

@@ -1,4 +1,13 @@
 #pragma once
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+/* A lock with explicit per-thread ownership depth. All entry/exit paths
+   for this lock must use these helpers and the same thread-local depth counter.
+   A failed trylock can never distinguish nesting from another thread's ownership.
+   TOTK: an os_unfair_lock, not a pthread mutex: its waiters lend their priority to the owner. The game's recording
+   threads (priority 46) take it to register textures and were preempted while holding it; the submit thread (97)
+   then waited 1.8 ms a frame in a shrine (System Trace, TOTK 1.4.3 on the Mac, 2026-10-21). */
+#include <os/lock.h>
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 /* A lock with explicit per-thread ownership depth. All entry/exit paths
    for this lock must use these helpers and the same thread-local depth counter.
@@ -21,8 +30,12 @@
 #include <pthread.h>
 #endif
 #endif
+#endif
 #include <stdlib.h>
 
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+static inline int nvn_registry_enter(os_unfair_lock_t lock, unsigned *thread_depth) {
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 static inline int nvn_registry_enter(os_unfair_lock_t lock, unsigned *thread_depth) {
 #else
@@ -32,7 +45,11 @@ static inline int nvn_registry_enter(os_unfair_lock_t lock, unsigned *thread_dep
 static inline int nvn_registry_enter(pthread_mutex_t *mutex, unsigned *thread_depth) {
 #endif
 #endif
+#endif
     int outer = *thread_depth == 0;
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+    if (outer) os_unfair_lock_lock(lock);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     if (outer) os_unfair_lock_lock(lock);
 #else
@@ -42,9 +59,13 @@ static inline int nvn_registry_enter(pthread_mutex_t *mutex, unsigned *thread_de
     if (outer && pthread_mutex_lock(mutex)) abort();
 #endif
 #endif
+#endif
     if (++*thread_depth == 0) abort();
     return outer;
 }
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+static inline void nvn_registry_leave(os_unfair_lock_t lock, unsigned *thread_depth) {
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 static inline void nvn_registry_leave(os_unfair_lock_t lock, unsigned *thread_depth) {
 #else
@@ -54,7 +75,11 @@ static inline void nvn_registry_leave(os_unfair_lock_t lock, unsigned *thread_de
 static inline void nvn_registry_leave(pthread_mutex_t *mutex, unsigned *thread_depth) {
 #endif
 #endif
+#endif
     if (!*thread_depth) abort();
+#if defined(GAME_SSBU) || defined(GAME_TMNT)
+    if (!--*thread_depth) os_unfair_lock_unlock(lock);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     if (!--*thread_depth) os_unfair_lock_unlock(lock);
 #else
@@ -62,6 +87,7 @@ static inline void nvn_registry_leave(pthread_mutex_t *mutex, unsigned *thread_d
     if (!--*thread_depth) os_unfair_lock_unlock(lock);
 #else
     if (!--*thread_depth && pthread_mutex_unlock(mutex)) abort();
+#endif
 #endif
 #endif
 }

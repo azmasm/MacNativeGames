@@ -2,6 +2,15 @@
 #pragma once
 #import <Metal/Metal.h>
 
+#if defined(GAME_PLA)
+/* Frame interpolation modes (user, 2026-10-16 night: key 2 cycles off -> 30+30 -> 50+50 -> uncapped -> off):
+   MFX_30   the game renders 30 frames a second, MetalFX makes the frame between ("30+30");
+   MFX_HALF the game renders every second display refresh ("50+50" on a 100 Hz display, 30+30 at 60 Hz);
+   MFX_MAX  the game is not paced (uncapped) and every frame gets one in between; the screen still shows one picture per
+            refresh, so above half the refresh rate some game frames are replaced by interpolated ones.
+   TOTK_MFX=interp30 | interp | interpmax starts in that mode; flag mfx_interp <0..3> sets it, -1 (key 2) cycles. A change
+   takes effect at the next game frame boundary (mfx_latch at the present), so a frame is never half on. */
+#else
 #if defined(GAME_ALC)
 /* Frame interpolation modes (user, 2026-10-16 night: key 2 cycles off -> 30+30 -> 50+50 -> uncapped -> off):
    MFX_30   the game renders 30 frames a second, MetalFX makes the frame between ("30+30");
@@ -26,13 +35,18 @@
    takes effect at the next game frame boundary (mfx_latch at the present), so a frame is never half on. */
 #endif
 #endif
+#endif
 #include "totk_mfx_mode.h"
 const char *mfx_mode_name(int mode);
+#if defined(GAME_PLA)
+void mfx_set(int mode);  // mode < 0 cycles the requested mode
+#else
 #if defined(GAME_ALC)
 void mfx_set(int mode);
 int mfx_requested(void);   // the mode the player picked (the settings panel)  // mode < 0 cycles the requested mode
 #else
 void mfx_set(int mode);  // mode < 0 cycles the requested mode
+#endif
 #endif
 int mfx_latch(void);     // at the game's present, after this frame's interpolation: take the requested mode; 1 = it changed
 // Per game frame, from the replay: the scene copy (the canvas copied before the first UI draw, in the canvas format),
@@ -43,6 +57,12 @@ id<MTLTexture> mfx_ui_target(id<MTLDevice> dev, NSUInteger w, NSUInteger h);
 void mfx_note_scene(void);
 void mfx_note_depth(id<MTLTexture> depth);
 void mfx_note_camera(const float *cam, int n);
+#if defined(GAME_PLA)
+/* PLA: the depth buffer is reversed (1 at the near plane, 0 at the far plane, clip z in 0..1), so the motion-vector kernel
+   must not map the depth texel from 0..1 to -1..1 and MetalFX has to be told the reversed range. TOTK keeps (2, -1, not
+   reversed) unless this is called; called once by the PLA camera hook in nvn_mtl.m. */
+void mfx_set_depth_convention(double zscale, double zoff, int reversed);
+#endif
 id<MTLResidencySet> mfx_residency(void);   // our textures; the queue adds it once
 // At the game's present. prepare: checks this frame's inputs and returns the output slot of the interpolated frame
 // between the previous and this frame, or -1 (first frame, missing input, scene cut; state already advanced). frame_s:
