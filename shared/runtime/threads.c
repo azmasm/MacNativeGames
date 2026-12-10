@@ -22,26 +22,35 @@
 // Semantics follow the public Horizon kernel behavior (KConditionVariable / KAddressArbiter / KSynchronization of Atmosphère mesosphère).
 // All waits hang on one global lock G, with one condition variable per thread; correctness first, performance to be measured later.
 #include "thread_compat.h"
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #include "dm_wait_stats.h"
+#endif
 #endif
 #include "ipc.h"
 #include <errno.h>
 #include <sched.h>
 #include <signal.h>
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #include <stdatomic.h>
 #include <sys/ucontext.h>
+#endif
 #endif
 #include <sys/mman.h>
 #include <time.h>
 #include <mach/mach.h>
 #include <pthread/qos.h>
 #include <dlfcn.h>
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #include <TargetConditionals.h>
+#endif
 #endif
 
 #define R_TIMEOUT     0xEA01u   // 内核模块 1，描述 117 | Kernel module 1, description 117
@@ -49,6 +58,8 @@
 #define R_BAD_HANDLE  0xE401u   // 114
 #define R_BAD_STATE   0xFA01u   // 125
 #define R_OUT_OF_RES  0xCE01u   // 103
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #ifdef GAME_BOTW
@@ -61,6 +72,7 @@
    for core -2 (and for the main thread), threads the Switch keeps on core 0 with the main thread ran beside it on cores 1-2. */
 #define PROCESS_IDEAL_CORE 0
 #define PROCESS_CORE_MASK  7u
+#endif
 #endif
 #endif
 #define WAITERS_BIT   0x40000000u
@@ -85,6 +97,10 @@ typedef struct thr {
     uint64_t nsvc;             // SVC 次数（现场导出用） | SVC count (for the state dump)
     mach_port_t mport;         // 宿主线程端口（取 CPU 时间） | Host thread port (to get CPU time)
     uint32_t qos;
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    int cur_core;              // virtual core held while running guest code, -1 while blocked / not started
+    int preempt;               // a higher-priority thread waits for this thread's core
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     _Atomic int cur_core;              // virtual core held while running guest code, -1 while blocked / not started
     _Atomic int preempt;               // a higher-priority thread waits for this thread's core
@@ -94,10 +110,13 @@ typedef struct thr {
     int cur_core;              // virtual core held while running guest code, -1 while blocked / not started
     int preempt;               // a higher-priority thread waits for this thread's core
 #endif
+#endif
     uint64_t cseq, core_since; struct thr *cnext;
     uint32_t wh[4]; int nwh;   // handles of the current WaitSynchronization (state dump)
     int last_hle;              // 1 + wrapper index of the last host call made while "hletrace" was on (state dump)
     uint64_t yrun_ns, yrun_svc;   // the current run of yields: when it started, and nsvc at its last yield (yield_backoff_ns)
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
     uint64_t core_wait_ns, core_held_ns, core_nwait, core_stats_since;   // time in core_take waiting for a virtual core, time holding one, waits (core_table)
@@ -111,6 +130,7 @@ typedef struct thr {
     int cqueued;                  // in g_core_wait: queued by core_take, or by wake_queue the moment it was woken
 #endif
 #endif
+#endif
 } thr_t;
 static thr_t *g_all;
 
@@ -121,6 +141,12 @@ static pthread_key_t g_keythr;
 static uint64_t g_next_id = 0x51;
 static thr_t *g_wait;          // 全部在等的线程（锁 / 条件 / 地址 / 同步） | All waiting threads (lock / condition / address / synchronization)
 
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+static uint32_t h_new(int type, void *obj) {     // 调用方持 G | Caller holds G
+    for (int i = 1; i < MAX_H; i++) if (!g_h[i].type) { g_h[i].type = type; g_h[i].obj = obj; return 0x1000 + i; }
+    die("句柄表满");
+}
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 static uint32_t h_new(int type, void *obj) {     // 调用方持 G | Caller holds G
     for (int i = 1; i < MAX_H; i++) if (!g_h[i].type) { g_h[i].type = type; g_h[i].obj = obj; return 0x1000 + i; }
@@ -162,8 +188,12 @@ static uint32_t h_new(int type, void *obj) {     // 调用方持 G | Caller hold
 }
 #endif
 #endif
+#endif
 static void *h_peek(uint32_t h, int type) {      // 只查不报 | Lookup only, no report
     if (h == H_CUR_THREAD && type == O_THREAD) return (g_keythr ? pthread_getspecific(g_keythr) : NULL);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    unsigned i = h - 0x1000;
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     unsigned i = h - 0x1000;
 #else
@@ -171,6 +201,7 @@ static void *h_peek(uint32_t h, int type) {      // 只查不报 | Lookup only, 
     unsigned i = h_index(h);
 #else
     unsigned i = h - 0x1000;
+#endif
 #endif
 #endif
     if (i == 0 || i >= MAX_H || g_h[i].type != type) return NULL;
@@ -186,8 +217,11 @@ static thr_t *cur(void) {
     if (!t) die("非客体线程调用了线程 SVC");
     return t;
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 #include "acnh_thread_diag.h"   /* Animal Crossing: ACNH_STACKCB=1 core-event diagnostics; no-ops otherwise */
+#endif
 #endif
 
 // ---------- 等待原语（持 G 调用）----------
@@ -207,6 +241,12 @@ static thr_t *pick(int kind, uint64_t a) {
     }
     return b;
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
+static void wake(thr_t *t, int64_t res) { wait_unlink(t); t->wkind = 0; t->woke = 1; t->wres = res; pthread_cond_signal(&t->cv); }
+#elif defined(GAME_DREAD)
+static void core_reserve_for(thr_t *w);
+static void wake(thr_t *t, int64_t res) { wait_unlink(t); t->wkind = 0; t->woke = 1; t->wres = res; pthread_cond_signal(&t->cv); core_reserve_for(t); }
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 static void wake(thr_t *t, int64_t res) { wait_unlink(t); t->wkind = 0; t->woke = 1; t->wres = res; pthread_cond_signal(&t->cv); }
 #else
@@ -227,6 +267,7 @@ static void wake(thr_t *t, int64_t res) {
 #endif
 }
 #endif
+#endif
 // 挂起直到被唤醒或超时（ns<0 无限、0 立即超时）；返回 wres 或 R_TIMEOUT
 // Suspend until woken or timed out (ns<0 infinite, 0 immediate timeout); returns wres or R_TIMEOUT
 static int64_t block_inner(thr_t *t, int kind, int64_t ns);
@@ -236,6 +277,9 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns);
 // run guest code; a core is given up only where Horizon would switch threads (waits, sleep, yield, exit, blocking
 // host services) and handed to the best waiting thread (lowest priority value, then first come). A thread that a
 // higher-priority waiter wants to preempt gives its core up at its next SVC. TOTK_FREE_CORES=1 disables this.
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#define NCORE 3
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #define NCORE 3
 #else
@@ -248,15 +292,36 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns);
 #endif
 #define ALL_CORES ((1ull << NCORE) - 1)   /* 7 on the Switch, 0x3f on the Switch 2 */
 #endif
+#endif
 static thr_t *g_core_owner[NCORE];
 static thr_t *g_core_wait;
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
+#elif defined(GAME_DREAD)
+/* Horizon preempts at wake time: a thread woken while a lower-priority thread holds its core runs before that thread
+   returns to guest code. The host marks the holder (it gives the core up at its next SVC exit or entry) and reserves
+   the core for the woken thread, so no thread of lower priority takes it before the woken one arrives. Metroid Dread's
+   movie player hands work to a higher-priority worker on its own core and relies on it running first. */
+static thr_t *g_core_reserved[NCORE];
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 static uint64_t g_core_wait_all_ns, g_core_wait_all_n;   // all guest threads' waits in core_take (holding G; dm_core_wait_stats)
 #endif
+#endif
 static int g_cores_on = -1;
 static int cores_enabled(void) { if (g_cores_on < 0) g_cores_on = getenv("TOTK_FREE_CORES") ? 0 : 1; return g_cores_on; }
 static int core_allowed(const thr_t *t, int c) { return (int)((t->mask >> c) & 1); }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
+#elif defined(GAME_DREAD)
+static int core_held_back(int c, const thr_t *t) {   // holding G: core c is reserved for a thread of higher priority than t
+    const thr_t *r = g_core_reserved[c]; return r && r != t && r->prio < t->prio;
+}
+static void core_grant(int c);
+/* t has a core now: its other reservations go, and a reserved core left free goes to the best waiter (holding G) */
+static void core_unreserve(const thr_t *t) {
+    for (int c = 0; c < NCORE; c++) if (g_core_reserved[c] == t) { g_core_reserved[c] = NULL; if (!g_core_owner[c]) core_grant(c); }
+}
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 /* Adapted from the MIT LM3 port (#218, 714e4f3): bounded starvation and guest-only signal preemption.
    Anti-starvation (Odyssey): a thread that has waited CORE_STARVE_NS for a core gets the next free one before
@@ -346,7 +411,22 @@ static int core_migrate(thr_t *w) {
     return 0;
 }
 #endif
+#endif
 static void core_grant(int c) {   // holding G: give free core c to the best waiter
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
+    thr_t *b = NULL, **bp = NULL;
+    for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext)
+        if (core_allowed(*p, c) && (!b || (*p)->prio < b->prio || ((*p)->prio == b->prio && (*p)->cseq < b->cseq))) { b = *p; bp = p; }
+    if (!b) return;
+    *bp = b->cnext; b->cnext = NULL; b->cur_core = c; b->core_since = now_ns(); g_core_owner[c] = b; pthread_cond_signal(&b->cv);
+#elif defined(GAME_DREAD)
+    thr_t *b = NULL, **bp = NULL;
+    for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext)
+        if (core_allowed(*p, c) && (!b || (*p)->prio < b->prio || ((*p)->prio == b->prio && (*p)->cseq < b->cseq))) { b = *p; bp = p; }
+    if (!b || core_held_back(c, b)) return;   // a reserved core waits for its woken thread
+    *bp = b->cnext; b->cnext = NULL; b->cur_core = c; b->core_since = now_ns(); g_core_owner[c] = b; pthread_cond_signal(&b->cv);
+    core_unreserve(b);
+#else
 #if defined(GAME_ACNH)
     thr_t *b = NULL, **bp = NULL; uint64_t now = now_ns();
     for (thr_t **p = &g_core_wait; *p; p = &(*p)->cnext)
@@ -391,9 +471,13 @@ static void core_grant(int c) {   // holding G: give free core c to the best wai
     if (!b) { for (thr_t *w = g_core_wait; w; w = w->cnext) if (core_migrate(w)) break; return; }   // no waiter may use c: perhaps an owner may
     *bp = b->cnext; b->cnext = NULL; b->cur_core = c; b->core_since = now_ns(); core_wait_complete(b, b->core_since); g_core_owner[c] = b; pthread_cond_signal(&b->cv);
 #endif
+#endif
 }
 static void core_put(thr_t *t) {   // holding G
     if (t->cur_core < 0) return;
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    int c = t->cur_core; t->cur_core = -1; t->preempt = 0; g_core_owner[c] = NULL; core_grant(c);
+#else
 #if defined(GAME_ACNH)
     int c = t->cur_core; t->cur_core = -1; t->preempt = 0; t->kicked = 0; g_core_owner[c] = NULL; ACNH_CORE_EV(t, c, 'P'); core_grant(c);
 #elif defined(GAME_KIRBY)
@@ -402,7 +486,10 @@ static void core_put(thr_t *t) {   // holding G
     if (dm_core_diag_enabled() && t->core_since) t->core_held_ns += now_ns() - t->core_since;   // core_table
     int c = t->cur_core; t->cur_core = -1; t->preempt = 0; g_core_owner[c] = NULL; core_grant(c);
 #endif
+#endif
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 static void core_watch_start(void);
 #else
@@ -661,9 +748,42 @@ static void totk_preempt_signal(int sig, siginfo_t *si, void *context) {
 }
 #endif
 #endif
+#endif
 static void core_take(thr_t *t) {   // holding G; waits until a core in t's mask is handed over
     if (!cores_enabled() || t->cur_core >= 0) return;
     if (!(t->mask & ((1u << NCORE) - 1))) die("thread %#x core mask %#llx has no application core", t->handle, (unsigned long long)t->mask);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
+    int c = t->core >= 0 && t->core < NCORE && core_allowed(t, t->core) && !g_core_owner[t->core] ? t->core : -1;
+    for (int i = 0; c < 0 && i < NCORE; i++) if (core_allowed(t, i) && !g_core_owner[i]) c = i;
+    if (c >= 0) { t->cur_core = c; t->core_since = now_ns(); g_core_owner[c] = t; return; }
+    t->cseq = ++g_wseq; t->cnext = g_core_wait; g_core_wait = t;
+    for (int i = 0; i < NCORE; i++) if (core_allowed(t, i) && g_core_owner[i] && g_core_owner[i]->prio > t->prio) g_core_owner[i]->preempt = 1;
+    while (t->cur_core < 0) pthread_cond_wait(&t->cv, &G);
+#elif defined(GAME_DREAD)
+    int c = t->core >= 0 && t->core < NCORE && core_allowed(t, t->core) && !g_core_owner[t->core] && !core_held_back(t->core, t) ? t->core : -1;
+    for (int i = 0; c < 0 && i < NCORE; i++) if (core_allowed(t, i) && !g_core_owner[i] && !core_held_back(i, t)) c = i;
+    if (c >= 0) { t->cur_core = c; t->core_since = now_ns(); g_core_owner[c] = t; core_unreserve(t); return; }
+    t->cseq = ++g_wseq; t->cnext = g_core_wait; g_core_wait = t;
+    for (int i = 0; i < NCORE; i++) if (core_allowed(t, i) && g_core_owner[i] && g_core_owner[i]->prio > t->prio) g_core_owner[i]->preempt = 1;
+    while (t->cur_core < 0) pthread_cond_wait(&t->cv, &G);
+}
+static void core_reserve_for(thr_t *w) {   // holding G
+    static int lazy = -1; if (lazy < 0) lazy = getenv("DREAD_LAZY_PREEMPT") != NULL;   /* A/B: preempt only at the holder's next SVC */
+    if (lazy || !cores_enabled() || w->cur_core >= 0) return;
+    /* A woken thread is runnable at once on Horizon: it competes for a core from now on, not from when its host thread
+       reaches core_take. Reserve a core in its mask (a free one, its ideal core first; else the one held by the
+       lowest-priority thread) so that no thread of lower priority takes it first; preempt the holder only if its
+       priority is lower than the woken thread's. */
+    int best = -1;
+    if (w->core >= 0 && w->core < NCORE && core_allowed(w, w->core) && !g_core_owner[w->core]) best = w->core;
+    for (int c = 0; best < 0 && c < NCORE; c++) if (core_allowed(w, c) && !g_core_owner[c]) best = c;
+    for (int c = 0; best < 0 && c < NCORE; c++) if (core_allowed(w, c) && g_core_owner[c] && (best < 0 || g_core_owner[c]->prio > g_core_owner[best]->prio)) best = c;
+    for (int c = 0; c < NCORE; c++) if (core_allowed(w, c) && g_core_owner[c] && g_core_owner[c]->prio > g_core_owner[best]->prio && g_core_owner[best]) best = c;
+    if (best < 0) return;
+    if (g_core_reserved[best] && g_core_reserved[best]->prio <= w->prio) return;   // an equal or higher-priority thread is ahead
+    g_core_reserved[best] = w;
+    if (g_core_owner[best] && g_core_owner[best]->prio > w->prio) g_core_owner[best]->preempt = 1;
+#else
     int c = t->core >= 0 && t->core < NCORE && core_allowed(t, t->core) && !g_core_owner[t->core] ? t->core : -1;
     for (int i = 0; c < 0 && i < NCORE; i++) if (core_allowed(t, i) && !g_core_owner[i]) c = i;
 #if defined(GAME_ACNH)
@@ -714,8 +834,11 @@ static void core_take(thr_t *t) {   // holding G; waits until a core in t's mask
     }
 #endif
 #endif
+#endif
 }
 static thr_t *me_or_null(void) { return g_keythr ? pthread_getspecific(g_keythr) : NULL; }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 /* Odyssey's audio thread can spin on IsMemoryPoolAttached without an SVC while the renderer update that completes
    the detach waits for its virtual core. Horizon's scheduler preempts at once; here a watcher interrupts a
@@ -820,8 +943,12 @@ static void core_watch_init(void) {
 }
 static void core_watch_start(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, core_watch_init); }
 #endif
+#endif
 void runtime_thread_note_hle(unsigned i) { thr_t *t = me_or_null(); if (t) t->last_hle = (int)i + 1; }   // hle_stack.c, while tracing
 uint32_t runtime_thread_current_handle(void) { thr_t *t = me_or_null(); return t ? t->handle : 0; }
+#if defined(GAME_DREAD)
+int runtime_thread_current_priority(void) { thr_t *t = me_or_null(); return t ? t->prio : -1; }   /* crash report */
+#endif
 // Host services that wait for other threads or the GPU give the core up around the wait (no host locks held).
 int runtime_core_away(void) {
     thr_t *t = me_or_null(); if (!t || t->cur_core < 0) return 0;
@@ -831,6 +958,8 @@ void runtime_core_back(int *away) {
     thr_t *t = me_or_null(); if (!*away || !t) return;
     pthread_mutex_lock(&G); core_take(t); pthread_mutex_unlock(&G);
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 /* A pass of a gated spin wait (patch_nso.py "Spin waits", registered builds only): a guest loop that polls memory until
@@ -863,8 +992,13 @@ void runtime_spin_wait(unsigned module, uint64_t head) {
 }
 uint64_t runtime_spin_passes(void) { return atomic_load_explicit(&g_spin_passes, memory_order_relaxed); }
 #endif
+#endif
 // Preemption point at SVC entry: a higher-priority thread waits for this core.
 void runtime_core_checkpoint(void) {
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    thr_t *t = me_or_null(); if (!t || !t->preempt) return;
+    pthread_mutex_lock(&G); t->preempt = 0; core_put(t); core_take(t); pthread_mutex_unlock(&G);
+#else
 #if defined(GAME_ACNH)
     thr_t *t = me_or_null(); if (!t || !t->preempt) return;
     pthread_mutex_lock(&G); ACNH_CORE_EV(t, t->cur_core, 'X'); t->preempt = 0; core_put(t); core_take(t); pthread_mutex_unlock(&G);
@@ -890,11 +1024,15 @@ void runtime_core_checkpoint(void) {
     if (!t || !t->preempt) return;
     pthread_mutex_lock(&G); t->preempt = 0; core_put(t); core_take(t); pthread_mutex_unlock(&G);
 #endif
+#endif
 }
 int runtime_current_core(void) { thr_t *t = me_or_null(); return t ? (t->cur_core >= 0 ? t->cur_core : t->core) : -1; }
 
 static int64_t block(thr_t *t,int kind,int64_t ns) {
     if (ns == 0) return block_inner(t, kind, ns);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    core_put(t); int64_t r = block_inner(t, kind, ns); core_take(t); return r;
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     core_put(t); int64_t r = block_inner(t, kind, ns); core_take(t); return r;
 #else
@@ -903,6 +1041,7 @@ static int64_t block(thr_t *t,int kind,int64_t ns) {
     core_put(t); int64_t r = block_inner(t, kind, ns);
     if (tl) totk_tl(TLK_GW_OUT, (uint64_t)kind, (uint64_t)r);
     core_take(t); return r;
+#endif
 #endif
 }
 static int64_t block_inner(thr_t *t, int kind, int64_t ns) {
@@ -932,6 +1071,8 @@ static inline uint32_t ld32(uint64_t a) { return __atomic_load_n((uint32_t *)a, 
 static inline void st32(uint64_t a, uint32_t v) { __atomic_store_n((uint32_t *)a, v, __ATOMIC_SEQ_CST); }
 static inline int cas32(uint64_t a, uint32_t *exp, uint32_t v) { return __atomic_compare_exchange_n((uint32_t *)a, exp, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }
 
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #ifdef GAME_BOTW
@@ -942,6 +1083,7 @@ static void tag_check(const thr_t *t, uint32_t tag, const char *what, uint64_t a
     if (tag == t->handle) return;
     if (g_bad_tags++ < 40) fprintf(stderr, "[threads] %s by thread %#x with tag %#x (not its handle) on %#llx\n", what, t->handle, tag, (unsigned long long)addr);
 }
+#endif
 #endif
 #endif
 // 释放 addr 处的锁：交给等在它上面的第一个线程，或清零（持 G）
@@ -983,10 +1125,14 @@ static void *thread_main(void *p) {
 
     guest_thread_init();
     pthread_mutex_lock(&G); while (!t->started) pthread_cond_wait(&t->cv, &G); core_take(t); pthread_mutex_unlock(&G);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    { volatile char marker = 0; runtime_hle_stack_set((uintptr_t)&marker - 1024); }   // host services of this thread run below this frame
+#else
 #if defined(GAME_ACNH)
     { volatile char marker = 0; runtime_hle_stack_set((uintptr_t)&marker - 1024); ACNH_NOTE_HLE_TOP(t, (uintptr_t)&marker - 1024); }   // host services of this thread run below this frame
 #else
     { volatile char marker = 0; runtime_hle_stack_set((uintptr_t)&marker - 1024); }   // host services of this thread run below this frame
+#endif
 #endif
     dm_thread_enter(t->entry, t->arg, t->stack_top,t->host_context);   // 不返回：客体须经 ExitThread 退出 | Does not return: the guest must exit through ExitThread
     die("客体线程入口返回");
@@ -1022,6 +1168,12 @@ uint32_t svc_thread_main_init(void) {
     pthread_key_create(&g_keythr, NULL);
     thr_t *t = calloc(1, sizeof *t);
     pthread_cond_init(&t->cv, NULL);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
+    t->started = 1; t->prio = 44; t->core = 0; t->mask = 7; t->pt = pthread_self(); t->mport = pthread_mach_thread_np(t->pt);
+#elif defined(GAME_DREAD)
+    /* As Horizon starts it: the npdm's main-thread priority, pinned to the process's default core. */
+    t->started = 1; t->prio = runtime_npdm_main_priority(); t->core = runtime_npdm_default_core(); t->mask = 1ull << t->core; t->pt = pthread_self(); t->mport = pthread_mach_thread_np(t->pt);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     t->started = 1; t->prio = 44; t->core = 0; t->mask = 7; t->pt = pthread_self(); t->mport = pthread_mach_thread_np(t->pt);
 #else
@@ -1031,12 +1183,16 @@ uint32_t svc_thread_main_init(void) {
     t->started = 1; t->prio = 44; t->core = 0; t->mask = ALL_CORES; t->pt = pthread_self(); t->mport = pthread_mach_thread_np(t->pt);
 #endif
 #endif
+#endif
     t->cur_core = -1;
     pthread_mutex_lock(&G); t->handle = h_new(O_THREAD, t); t->id = g_next_id++; t->all = g_all; g_all = t; core_take(t); pthread_mutex_unlock(&G);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #ifdef GAME_BOTW
     g_main_handle = t->handle;
+#endif
 #endif
 #endif
     pthread_setspecific(g_keythr, t);
@@ -1047,6 +1203,8 @@ uint32_t svc_thread_main_init(void) {
 
 static _Atomic uint64_t g_main_yield_n, g_main_yield_ns;   // 只有客体主线程写；诊断行在同一线程读 | Written only by the guest main thread; the diagnostic line reads it on the same thread
 void dm_main_yield_stats(uint64_t *n, uint64_t *ns) { *n = g_main_yield_n; *ns = g_main_yield_ns; }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #define CORE_TABLE_NS 10000000000ull
@@ -1116,10 +1274,14 @@ void dm_core_wait_stats(uint64_t *self_ns, uint64_t *all_ns, uint64_t *all_n) {
     pthread_mutex_unlock(&G);
 }
 #endif
+#endif
 uint32_t dm_guest_work_qos(unsigned *count) {
     uint32_t qos = QOS_CLASS_UNSPECIFIED; unsigned n = 0;
     pthread_mutex_lock(&G);
     for (thr_t *t = g_all; t; t = t->all) {
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+        if (t->handle == 0x1001) continue;
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         if (t->handle == 0x1001) continue;
 #else
@@ -1127,6 +1289,7 @@ uint32_t dm_guest_work_qos(unsigned *count) {
         if (t->handle == g_main_handle) continue;
 #else
         if (t->handle == 0x1001) continue;
+#endif
 #endif
 #endif
         if (!n) qos = t->qos; else if (qos != t->qos) qos = UINT32_MAX;
@@ -1140,6 +1303,9 @@ uint32_t dm_guest_work_qos(unsigned *count) {
 // ---------- 同步对象 ----------
 // ---------- Synchronization objects ----------
 static int sig_obj(uint32_t h, int *bad) {    // 1=已触发（持 G） | 1 = signaled (holding G)
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    unsigned i = h - 0x1000;
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     unsigned i = h - 0x1000;
 #else
@@ -1147,6 +1313,7 @@ static int sig_obj(uint32_t h, int *bad) {    // 1=已触发（持 G） | 1 = si
     unsigned i = h_index(h);
 #else
     unsigned i = h - 0x1000;
+#endif
 #endif
 #endif
     if (h == H_CUR_THREAD) return 0;
@@ -1157,6 +1324,8 @@ static int sig_obj(uint32_t h, int *bad) {    // 1=已触发（持 G） | 1 = si
     default: *bad = 1; return 0;
     }
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 // Wake only the waiters one of whose objects is now signaled (all of them when the wait has more handles than the 4 kept;
 // also those holding a handle that is no longer valid, so they return the error). Upstream MacNativeGames dab728a (from
@@ -1175,10 +1344,15 @@ static int sig_obj(uint32_t h, int *bad) {    // 1=已触发（持 G） | 1 = si
 // unchanged: a waiter none of whose objects is signaled would only have gone back to sleep (nxnative df7badd does the same).
 // Holding G.
 #endif
+#endif
 static void wake_sync_waiters(void) {
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    for (thr_t *w = g_wait; w; ) { thr_t *n = w->next; if (w->wkind == 4) wake(w, -1); w = n; }
+#else
     for (thr_t *w = g_wait; w; ) { thr_t *n = w->next;
         if (w->wkind == 4) { int hit = w->nwh > 4, bad = 0; for (int i = 0; !hit && i < w->nwh; i++) hit = sig_obj(w->wh[i], &bad) || bad; if (hit) wake(w, -1); }
         w = n; }
+#endif
 }
 
 static int64_t now_mono_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000000000ll + ts.tv_nsec; }
@@ -1187,6 +1361,8 @@ void dm_guest_clock_advanced(void) {
     pthread_mutex_lock(&G);
     for (thr_t *t = g_wait; t; t = t->next) if (t->wkind) pthread_cond_signal(&t->cv);
     pthread_mutex_unlock(&G);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 }
 
 // 服务层 SystemEvent 的绑定（见下面 hle_bind_system_event）：客体 SystemEventType 地址 → 它那个内核事件写端的句柄。
@@ -1210,6 +1386,7 @@ static void se_unbind(uint32_t wh) {   // 调用方持 G | Caller holds G
     pthread_mutex_lock(&g_se_lock);
     for (int i = 0; i < g_nse; ) if (g_se[i].wh == wh) g_se[i] = g_se[--g_nse]; else i++;
     pthread_mutex_unlock(&g_se_lock);
+#endif
 }
 
 // 处理线程 / 同步类 SVC；返回 1 = 已处理
@@ -1248,6 +1425,14 @@ int svc_thread(int num, uint64_t *regs) {
         t->cur_core = -1;
         pthread_cond_init(&t->cv, NULL);
         t->entry = regs[1]; t->arg = regs[2]; t->stack_top = regs[3] & ~0xFull;
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
+        t->prio = (int)regs[4]; t->core = (int)regs[5]; t->mask = t->core >= 0 ? 1ull << t->core : 7;
+#elif defined(GAME_DREAD)
+        /* Core -2 is the process's default core; Horizon pins the new thread to its ideal core (affinity mask of that one
+           core) until SetThreadCoreMask. Threads that share a core run by priority, never in parallel (Metroid Dread's
+           movie player relies on it). */
+        t->prio = (int)regs[4]; t->core = (int)regs[5] == -2 ? runtime_npdm_default_core() : (int)regs[5]; t->mask = 1ull << t->core;
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         t->prio = (int)regs[4]; t->core = (int)regs[5]; t->mask = t->core >= 0 ? 1ull << t->core : 7;
 #else
@@ -1259,13 +1444,18 @@ int svc_thread(int num, uint64_t *regs) {
         t->prio = (int)regs[4]; t->core = (int)regs[5]; t->mask = t->core >= 0 ? 1ull << t->core : ALL_CORES;
 #endif
 #endif
+#endif
         t->born_ns = now_ns(); t->born_tick = dm_thread_tick_fn ? dm_thread_tick_fn() : 0;
         pthread_mutex_lock(&G); t->handle = h_new(O_THREAD, t); t->id = g_next_id++; t->all = g_all; g_all = t; pthread_mutex_unlock(&G);
         pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 8 << 20);   // also the host-service stack of this guest thread
         pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);   // 退出即回收宿主资源（客体经句柄等待，不 join） | Host resources are reclaimed on exit (the guest waits through the handle, no join)
         if (pthread_create(&t->pt, &a, thread_main, t)) die("pthread_create");
         pthread_attr_destroy(&a);
+#if defined(GAME_DREAD)
+        LOG("CreateThread h=%#x entry=%#llx sp=%#llx prio=%d core=%d", t->handle,t->entry,t->stack_top,t->prio,t->core);
+#else
         LOG("CreateThread h=%#x entry=%#llx sp=%#llx", t->handle,t->entry,t->stack_top);
+#endif
         regs[0] = 0; regs[1] = t->handle; return 1;
     }
     case 0x09: {  // StartThread(w0)
@@ -1300,6 +1490,9 @@ int svc_thread(int num, uint64_t *regs) {
                 struct timespec ts = {0, (long)backoff}; nanosleep(&ts, 0);
                 pthread_mutex_lock(&G); core_take(me); pthread_mutex_unlock(&G);
             } else if (!give) sched_yield();
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+            if (me && me->handle == 0x1001) { g_main_yield_ns += now_ns() - y0; g_main_yield_n++; }
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
             if (me && me->handle == 0x1001) { g_main_yield_ns += now_ns() - y0; g_main_yield_n++; }
 #else
@@ -1307,6 +1500,7 @@ int svc_thread(int num, uint64_t *regs) {
             if (me && me->handle == g_main_handle) { g_main_yield_ns += now_ns() - y0; g_main_yield_n++; }
 #else
             if (me && me->handle == 0x1001) { g_main_yield_ns += now_ns() - y0; g_main_yield_n++; }
+#endif
 #endif
 #endif
         }
@@ -1318,8 +1512,19 @@ int svc_thread(int num, uint64_t *regs) {
     case 0x0D: { if(regs[1]<28||regs[1]>59){regs[0]=R_BAD_STATE;return 1;}pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[0], O_THREAD); if (t) t->prio = (int)regs[1]; regs[0] = t ? 0 : R_BAD_HANDLE;pthread_mutex_unlock(&G); return 1; }
     case 0x0E: { pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[2], O_THREAD);
                  regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? (uint64_t)(uint32_t)t->core : 0; regs[2] = t ? t->mask : 0;pthread_mutex_unlock(&G); return 1; }
+#if defined(GAME_DREAD)
+    case 0x0F: {  // SetThreadCoreMask(w0, w1 ideal core, x2 mask): -2 = the process's default core, -1 (don't care) / -3 (no update) leave the ideal core unchanged
+#else
     case 0x0F: {  // SetThreadCoreMask(w0, w1 理想核, x2 掩码)：-1 = 用进程缺省、-2/-3 = 不改理想核；宿主只记账 | SetThreadCoreMask(w0, w1 ideal core, x2 mask): -1 = use the process default, -2/-3 = leave the ideal core unchanged; the host only keeps the bookkeeping
+#endif
         pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[0], O_THREAD);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_EOW) || defined(GAME_XCX)
+        if (t) { int c = (int)regs[1]; if (c >= 0) t->core = c; else if (c == -1) t->core = 0; if (regs[2]) t->mask = regs[2];
+                 if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
+#elif defined(GAME_DREAD)
+        if (t) { int c = (int)regs[1]; if (c >= 0) t->core = c; else if (c == -2) t->core = runtime_npdm_default_core(); if (regs[2]) t->mask = regs[2];
+                 if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         if (t) { int c = (int)regs[1]; if (c >= 0) t->core = c; else if (c == -1) t->core = 0; if (regs[2]) t->mask = regs[2];
                  if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
@@ -1340,25 +1545,36 @@ int svc_thread(int num, uint64_t *regs) {
                  if (t == cur() && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) { core_put(t); core_take(t); } }   // migrate off a core no longer allowed
 #endif
 #endif
+#endif
         regs[0] = t ? 0 : R_BAD_HANDLE;pthread_mutex_unlock(&G); return 1;
     }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    case 0x10: { thr_t *t = cur(); regs[0] = (uint64_t)(uint32_t)(t->cur_core >= 0 ? t->cur_core : t->core); return 1; }   // GetCurrentProcessorNumber
+#else
 #if defined(GAME_ACNH)
     case 0x10: { thr_t *t = cur(); regs[0] = (uint64_t)(uint32_t)(t->cur_core >= 0 ? t->cur_core : t->core); ACNH_CORE_EV(t, (int)regs[0], 'R'); return 1; }   // GetCurrentProcessorNumber
 #else
     case 0x10: { thr_t *t = cur(); regs[0] = (uint64_t)(uint32_t)(t->cur_core >= 0 ? t->cur_core : t->core); return 1; }   // GetCurrentProcessorNumber
+#endif
 #endif
     case 0x25: { pthread_mutex_lock(&G);thr_t *t = h_get((uint32_t)regs[1], O_THREAD); regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? t->id : 0;pthread_mutex_unlock(&G); return 1; }
 
     case 0x1A: {  // ArbitrateLock(w0 持有者句柄, x1 地址, w2 本线程标签) | ArbitrateLock(w0 owner handle, x1 address, w2 this thread's tag)
         thr_t *t = cur(); uint64_t addr = regs[1];
         pthread_mutex_lock(&G);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #ifdef GAME_BOTW
         tag_check(t, (uint32_t)regs[2], "ArbitrateLock", addr);
 #endif
 #endif
+#endif
         int64_t r = 0;
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+        if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) { t->waddr = addr; t->wtag = (uint32_t)regs[2]; r = block(t, 1, -1); }
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) { t->waddr = addr; t->wtag = (uint32_t)regs[2]; r = block(t, 1, -1); }
 #else
@@ -1368,6 +1584,7 @@ int svc_thread(int num, uint64_t *regs) {
 #endif
             r = block(t, 1, -1); }
 #endif
+#endif
         pthread_mutex_unlock(&G);
         regs[0] = (uint64_t)r; return 1;
     }
@@ -1375,10 +1592,13 @@ int svc_thread(int num, uint64_t *regs) {
     case 0x1C: {  // WaitProcessWideKeyAtomic(x0 锁地址, x1 条件键, w2 标签, x3 超时) | WaitProcessWideKeyAtomic(x0 lock address, x1 condition key, w2 tag, x3 timeout)
         thr_t *t = cur(); uint64_t addr = regs[0], key = regs[1];
         pthread_mutex_lock(&G);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #ifdef GAME_BOTW
         tag_check(t, (uint32_t)regs[2], "WaitProcessWideKeyAtomic", addr);
+#endif
 #endif
 #endif
         // 顺序要紧：先置条件键 = 1，再放互斥锁。SDK 的 InternalConditionVariable::Signal 在用户态先读条件键、为 0 就不发 svc 0x1D；
@@ -1436,9 +1656,13 @@ int svc_thread(int num, uint64_t *regs) {
         if (type != 0) {
             int32_t nv = val + 1;
             if (type == 2) {
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+                if (cnt <= 0) nv = nw > 0 ? val - 1 : val + 1;
+#else
                 // 全部唤醒（个数 <= 0）且有等待者时减 2，不是减 1（mesosphère KAddressArbiter::SignalAndModifyByWaitingCountIfEqual，Ryujinx、yuzu 一致；nxnative d47f899 在 Engage 上查到）
                 // Waking all (count <= 0) with waiters subtracts 2, not 1 (mesosphère KAddressArbiter::SignalAndModifyByWaitingCountIfEqual; Ryujinx and yuzu agree; found by nxnative d47f899 in Engage)
                 if (cnt <= 0) nv = nw > 0 ? val - 2 : val + 1;
+#endif
                 else nv = nw == 0 ? val + 1 : nw <= cnt ? val - 1 : val;
             }
             uint32_t e = (uint32_t)val;
@@ -1500,6 +1724,9 @@ int svc_thread(int num, uint64_t *regs) {
     }
     case 0x16: {  // CloseHandle(w0)：事件两端都关才释放；线程句柄关闭后槽位回收，对象在线程也退出后释放 | CloseHandle(w0): an event is freed only when both ends are closed; after a thread handle is closed the slot is recycled, and the object is freed once the thread has also exited
         pthread_mutex_lock(&G);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+        unsigned i = (uint32_t)regs[0] - 0x1000;int valid=0;
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         unsigned i = (uint32_t)regs[0] - 0x1000;int valid=0;
 #else
@@ -1509,8 +1736,12 @@ int svc_thread(int num, uint64_t *regs) {
         unsigned i = (uint32_t)regs[0] - 0x1000;int valid=0;
 #endif
 #endif
+#endif
         if (i > 0 && i < MAX_H && (g_h[i].type == O_EVENT_R || g_h[i].type == O_EVENT_W)) {
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
             if (g_h[i].type == O_EVENT_W) se_unbind((uint32_t)regs[0]);   // 绑定随写端结束 | the binding ends with its write end
+#endif
             valid=1;event_t *e = g_h[i].obj; if (--e->refs == 0) free(e);
             g_h[i].type = O_FREE; g_h[i].obj = NULL;
         } else if (i > 0 && i < MAX_H && (g_h[i].type == O_SESSION || g_h[i].type == O_TMEM)) {
@@ -1538,7 +1769,17 @@ int svc_thread(int num, uint64_t *regs) {
 // ---------- SystemEvent of the service layer ----------
 // Real device: the service hands the read end of a kernel event to the client, and the guest waits on it through SDK nn::os. Host: on a guest thread, call the SDK's own
 // CreateSystemEvent(inter-process=true), and the SDK creates the kernel event through SVC 0x45; the write-end handle is recorded, after which any thread (including the host audio thread) can signal it.
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+static struct { void *ev; uint32_t wh; } g_se[512];
+static int g_nse;
+static pthread_mutex_t g_se_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t se_find(void *ev) {
+    for (int i = 0; i < g_nse; i++) if (g_se[i].ev == ev) return g_se[i].wh;
+    return 0;
+}
+#else
 // 绑定表 g_se 在 svc_thread 之前：CloseHandle 经它解绑 | The binding table g_se sits before svc_thread: CloseHandle unbinds through it
+#endif
 void hle_bind_system_event(void *ev, int autoclear) {      // 必须在客体线程上调（要执行 SDK 代码） | Must be called on a guest thread (it has to execute SDK code)
     pthread_mutex_lock(&g_se_lock); uint32_t wh = se_find(ev); pthread_mutex_unlock(&g_se_lock);
     if (wh) return;
@@ -1554,6 +1795,16 @@ void hle_bind_system_event(void *ev, int autoclear) {      // 必须在客体线
     g_se[g_nse].ev = ev; g_se[g_nse++].wh = wh;
     pthread_mutex_unlock(&g_se_lock);
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+void hle_signal_system_event(void *ev) {   // 未绑定的按手动清除即时绑定（只能在客体线程上发生） | An unbound one is bound on the spot as manual-clear (can only happen on a guest thread)
+    pthread_mutex_lock(&g_se_lock); uint32_t wh = se_find(ev); pthread_mutex_unlock(&g_se_lock);
+    if (!wh) { hle_bind_system_event(ev, 0); pthread_mutex_lock(&g_se_lock); wh = se_find(ev); pthread_mutex_unlock(&g_se_lock); }
+    pthread_mutex_lock(&G);
+    event_t *e = h_get(wh, O_EVENT_W);
+    if (!e) die("SystemEvent 写端句柄失效 %#x", wh);
+    e->signaled = 1; wake_sync_waiters();
+    pthread_mutex_unlock(&G);
+#else
 // 未绑定的在客体线程上按手动清除即时绑定；宿主线程（显示链接的垂直同步回调等）上未绑定说明游戏已销毁了它，这次触发没有对象可发，跳过。
 // 查找与触发在同一次持 G 内完成：CloseHandle（会解绑）也在 G 下，句柄不会在两者之间被关掉、编号被别的事件占去
 // An unbound one is bound on the spot as manual-clear on a guest thread; on a host thread (the display link's vsync callback and the
@@ -1578,6 +1829,7 @@ void hle_signal_system_event(void *ev) {
         if (bound) die("SystemEvent %p 绑定后仍查不到 | still not bound after binding", ev);
         hle_bind_system_event(ev, 0);   // 执行客体代码（其 SVC 要取 G）：不能持 G | runs guest code (its SVCs take G): not under G
     }
+#endif
 }
 
 // ---------- IPC support (ipc.c): sessions, transfer memory and service-owned events ----------
@@ -1586,14 +1838,21 @@ __attribute__((weak)) void runtime_ipc_session_closed(void *s) { (void)s; die("I
 __attribute__((weak)) void runtime_ipc_tmem_closed(void *t) { (void)t; die("transfer memory closed without ipc.c"); }
 uint32_t runtime_handle_new(int session, void *obj) { pthread_mutex_lock(&G); uint32_t h = h_new(session ? O_SESSION : O_TMEM, obj); pthread_mutex_unlock(&G); return h; }
 void *runtime_handle_get(uint32_t h, int session) { pthread_mutex_lock(&G); void *o = h_peek(h, session ? O_SESSION : O_TMEM); pthread_mutex_unlock(&G); return o; }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+/* Removes a session handle without closing the session (ipc.c: a session made inside a CMIF domain becomes a domain object). */
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 /* Removes a session handle without closing the session (ipc.c: a session made inside a CMIF domain becomes a domain object). */
 #else
 /* Removes a session handle without closing the session (ipc.c, shared/: a session made inside a CMIF domain becomes a
    domain object). */
 #endif
+#endif
 void *runtime_handle_take_session(uint32_t h) {
     pthread_mutex_lock(&G); void *o = h_peek(h, O_SESSION);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    if (o) { unsigned i = h - 0x1000; g_h[i].type = O_FREE; g_h[i].obj = NULL; }
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     if (o) { unsigned i = h - 0x1000; g_h[i].type = O_FREE; g_h[i].obj = NULL; }
 #else
@@ -1605,6 +1864,7 @@ void *runtime_handle_take_session(uint32_t h) {
 #endif
         g_h[i].type = O_FREE; g_h[i].obj = NULL;
     }
+#endif
 #endif
     pthread_mutex_unlock(&G); return o;
 }
@@ -1627,10 +1887,13 @@ void runtime_event_signal(uint32_t hw) {
 #include "mach_vm_compat.h"
 #include <unistd.h>
 __attribute__((weak)) void runtime_describe_address(uint64_t a, char *out, size_t n) { snprintf(out, n, "%#llx", (unsigned long long)a); }   // loader.c names modules
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 __attribute__((weak)) void runtime_frametrace_event(int kind) { (void)kind; }   // hle_nvn.c; the 1.4.3 Mac runtime's "frametrace" diagnostic defines it (game_patches_v143.c)
 __attribute__((weak)) uint64_t runtime_vr_camera_block(void) { return 0; }   // nvn_mtl.m stereo replay: the main scene camera's constant block (game_patches_v143.c; none elsewhere)
+#endif
 #endif
 __attribute__((weak)) uint64_t runtime_account_lock_owner(void) { return 0; }   // account.c is not linked into the thread probe
 __attribute__((weak)) void runtime_hle_describe(unsigned i, char *out, size_t n) { snprintf(out, n, "wrapper %u", i); }   // hle_stack.c names it
@@ -1684,6 +1947,8 @@ static void dump_threads(unsigned secs) {
     for (int c = 0; c < NCORE; c++) fprintf(stderr, "[totk-dump] core %d owner %#x for %.1f ms\n", c, g_core_owner[c] ? g_core_owner[c]->handle : 0,
                                             g_core_owner[c] ? (now_ns() - g_core_owner[c]->core_since) / 1e6 : 0.0);
     for (thr_t *w = g_core_wait; w; w = w->cnext) fprintf(stderr, "[totk-dump] core waiter %#x prio %d mask %#llx ideal %d\n", w->handle, w->prio, (unsigned long long)w->mask, w->core);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #ifdef GAME_BOTW
@@ -1693,6 +1958,7 @@ static void dump_threads(unsigned secs) {
             (unsigned long long)atomic_load_explicit(&g_preempt_refused, memory_order_relaxed),
             (unsigned long long)g_kick_skip_host, (unsigned long long)g_kick_skip_pending, (unsigned long long)g_starve_grants);
     for (thr_t *w = g_core_wait; w; w = w->cnext) if (eff_prio(w) != w->prio) fprintf(stderr, "[totk-dump] core waiter %#x runs at %d (owns a mutex a better thread waits for)\n", w->handle, eff_prio(w));
+#endif
 #endif
 #endif
     thr_t *run[64]; int nrun = 0;
@@ -1709,6 +1975,9 @@ static void dump_threads(unsigned secs) {
         if (!t->wkind && !t->exited && t->mport && nrun < 64) run[nrun++] = t;
     }
     if (locked) pthread_mutex_unlock(&G);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     for (int i = 0; i < nrun; i++) { thr_t *t = run[i]; fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
 #else
@@ -1717,6 +1986,7 @@ static void dump_threads(unsigned secs) {
             if (t->mport == pthread_mach_thread_np(pthread_self())) continue;   /* dumping from a crashing guest thread: never suspend ourselves */
 #endif
             fprintf(stderr, "[totk-dump] live h=%#x\n", t->handle);
+#endif
 #endif
             for (int k = 0; k < 3; k++) {
                 arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
@@ -1731,6 +2001,9 @@ static void dump_threads(unsigned secs) {
             }
     }
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+void runtime_dump_threads(void) { dump_threads(0); }   // TOTK_INPUT_FILE "threads"
+#else
 #if defined(GAME_ACNH)
 void runtime_dump_threads(void) { dump_threads(0); }   // TOTK_INPUT_FILE "threads"
 /* runtime/mem_scan.h: the mach ports of the running guest threads, so a diagnostic watchpoint is armed only where the
@@ -1751,6 +2024,7 @@ int runtime_guest_thread_ports(unsigned *out, int max) {
     for (thr_t *t = g_all; t && n < max; t = t->all) if (t->started && !t->exited && t->mport) out[n++] = t->mport;
     pthread_mutex_unlock(&G); return n;
 }   // TOTK_INPUT_FILE "threads"
+#endif
 #endif
 __attribute__((constructor)) static void dump_init(void) {
     const char *c = getenv("TOTK_LISTCHECK");

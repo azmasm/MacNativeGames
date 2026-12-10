@@ -23,6 +23,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.port_app import bundle, digests as digests_module, game_data, pipelines, shader_data  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 DATA = b'romfs image bytes ' * 64
 VERSION = '3.0.3'
@@ -210,12 +212,12 @@ class Pipelines(Temp):
         self.assertTrue((stage / 'Contents/MacOS/pso_manifest.tsv').is_symlink())
 
     def test_the_game_has_a_shader_list_for_the_seed_to_resolve(self):
-        text = (ROOT / 'games/acnh/assets/shader_list.tsv').read_text()
+        text = game_text((ROOT / 'games/acnh/assets/shader_list.tsv'))
         self.assertTrue(text.startswith('# Animal Crossing: New Horizons shader list'))
         self.assertGreater(sum(1 for line in text.splitlines() if line.startswith('R\t')), 400)
 
     def test_the_title_comes_after_the_whole_warm_up(self):
-        text = (ROOT / 'games/acnh/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m').read_text()
+        text = game_text((ROOT / 'games/acnh/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'))
         start = text.index('\nstatic void warm_start(void) {')
         body = text[start:text.index('\n}\n', start)]
         title = body.index('while (!atomic_load(&g_warm_priority_done)) usleep(2000);')
@@ -331,7 +333,7 @@ class ShaderData(Temp):
         self.assertFalse((game / 'build/shader-seed').exists())
 
     def test_the_runtime_reads_them_through_the_links_it_always_read(self):
-        text = (ROOT / 'games/acnh/scripts/package_native_app.py').read_text()
+        text = game_text((ROOT / 'games/acnh/scripts/package_native_app.py'))
         body = text[text.index('\ndef assemble('):text.index('\ndef main(')]
         self.assertNotIn('bundle.clone_tree(seed', body, 'the seed is no longer loose in the app')
         self.assertIn('os.symlink("../Resources/game/build/shader-libs", macos / "shader-libs")', body,

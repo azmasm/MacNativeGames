@@ -92,20 +92,39 @@ void runtime_gfx_probe(int negative){
  if(negative){((uint64_t(*)(const void *))fn("nvnCommandBufferDrawTexture"))(NULL);runtime_fail("unimplemented NVN returned");}
  struct{alignas(16) NVNtexture value;unsigned char guard[64];} texture;
  NVNtextureBuilder builder;memset(&builder,0,sizeof(builder));memset(&texture,0xa5,sizeof(texture));
+#if defined(GAME_XCX)
+ CALL(nvnTextureBuilderSetDefaults,&builder);
+ if(CALL(nvnTextureBuilderGetDepthStencilMode,&builder)!=NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH)runtime_fail("default depth sampling");
+ CALL(nvnTextureBuilderSetDepthStencilMode,&builder,NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL);
+ if(CALL(nvnTextureBuilderGetDepthStencilMode,&builder)!=NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL)runtime_fail("builder stencil sampling");
+ CALL(nvnTextureBuilderSetSize2D,&builder,1920,1080);CALL(nvnTextureBuilderSetFormat,&builder,NVN_FORMAT_RGBA8);
+#else
  CALL(nvnTextureBuilderSetDefaults,&builder);CALL(nvnTextureBuilderSetSize2D,&builder,1920,1080);CALL(nvnTextureBuilderSetFormat,&builder,NVN_FORMAT_RGBA8);
+#endif
  if(CALL(nvnTextureBuilderGetStorageClass,&builder)!=1)runtime_fail("encoded texture storage class");
  if(!CALL(nvnTextureInitialize,&texture.value,&builder))runtime_fail("texture initialize");
  if(CALL(nvnTextureGetWidth,&texture.value)!=1920||CALL(nvnTextureGetHeight,&texture.value)!=1080||CALL(nvnTextureGetDepth,&texture.value)!=1)runtime_fail("texture dimensions");
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture wrote past 128-byte object");
  if(CALL(nvnTextureGetStorageClass,&texture.value)!=CALL(nvnTextureBuilderGetStorageClass,&builder))runtime_fail("texture storage class identity");
+#if defined(GAME_XCX)
+ if(CALL(nvnTextureGetDepthStencilMode,&texture.value)!=NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL)runtime_fail("texture inherits stencil sampling");
+ NVNtextureView view;CALL(nvnTextureViewSetDefaults,&view);NVNtextureDepthStencilMode mode;
+ if(CALL(nvnTextureViewGetDepthStencilMode,&view,&mode))runtime_fail("unset plane override");
+ CALL(nvnTextureViewSetDepthStencilMode,&view,NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH);
+ if(!CALL(nvnTextureViewGetDepthStencilMode,&view,&mode)||mode!=NVN_TEXTURE_DEPTH_STENCIL_MODE_DEPTH)runtime_fail("explicit depth plane override");
+#endif
  CALL(nvnTextureFinalize,&texture.value);
  for(unsigned i=0;i<64;i++)if(texture.guard[i]!=0xa5)runtime_fail("NVN texture finalize overflow");
+#if defined(GAME_XCX)
+ int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);if(major!=55||minor<15)runtime_fail("TOTK NVN ABI target");
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
  /* Odyssey's ABI (hle_nvn.c g_devinfo, GAME_ODYSSEY): 53 / 311. The copied check expected TotK's 55 / 15, so the probe
     stopped here and none of the probes below ran. */
  int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);if(major!=53||minor<311)runtime_fail("Odyssey NVN ABI target");
 #else
  int major=0,minor=0;CALL(nvnDeviceGetInteger,NULL,0,&major);CALL(nvnDeviceGetInteger,NULL,1,&minor);if(major!=55||minor<15)runtime_fail("TOTK NVN ABI target");
+#endif
 #endif
  if(lookup("TOTK_not_an_nvn_entry"))runtime_fail("unknown NVN lookup should be null");
  probe_linear_layout();

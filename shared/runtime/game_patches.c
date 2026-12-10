@@ -1,3 +1,471 @@
+#if defined(GAME_BY3)
+#include "game_patches.h"
+#include <libkern/OSCacheControl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Bayonetta 3: the player's 1.2.0 exefs patches (60 fps, 900p, LOD, film grain), applied to main after relocation and
+   before its text is sealed. scripts/prepare_patches.py turns each .pchtxt into patches/<slug>.tsv ("offset new orig",
+   hex), already checked against the original image and the rewrite; here every site is checked again against the loaded
+   bytes, and a mismatch stops the start (a wrong version or a rewritten word must never be patched).
+   BY3_PATCHES=<slug>,<slug>,... picks them (the launcher sets it from the settings; unset or empty: none). */
+static int hexbytes(const char *s, uint8_t *out, size_t cap, size_t *n) {
+    size_t k = 0;
+    for (; s[0] && s[1] && s[0] != '\t' && s[0] != '\n'; s += 2) {
+        unsigned v; if (k == cap || sscanf(s, "%2x", &v) != 1) return 0;
+        out[k++] = (uint8_t)v;
+    }
+    *n = k; return k > 0;
+}
+static void apply_file(Module *m, const char *slug) {
+    char path[512]; snprintf(path, sizeof path, "patches/%s.tsv", slug);
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "[by3] patch %s: %s missing (scripts/prepare_patches.py)\n", slug, path); runtime_fail("game patch table missing"); }
+    char line[4096]; unsigned applied = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        uint64_t off = strtoull(line, NULL, 0); char *a = strchr(line, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        uint8_t now[1024], was[1024]; size_t nn, nw;
+        if (!a || !b || !hexbytes(a + 1, now, sizeof now, &nn) || !hexbytes(b + 1, was, sizeof was, &nw) || nn != nw)
+            runtime_fail("malformed game patch table");
+        if (off + nn > m->text_end && off < m->ro_off) runtime_fail("game patch in the rewrite area");
+        if (off + nn > m->file_size) runtime_fail("game patch beyond main");
+        if (memcmp(m->base + off, was, nw)) { fprintf(stderr, "[by3] patch %s at main+%#llx: original bytes differ\n", slug, (unsigned long long)off); runtime_fail("game patch does not match this game version"); }
+        memcpy(m->base + off, now, nn); sys_icache_invalidate(m->base + off, nn); applied++;
+    }
+    fclose(f);
+    fprintf(stderr, "[by3] game patch %s: %u sites\n", slug, applied);
+}
+void runtime_game_patches(Module *main_module) {
+    const char *list = getenv("BY3_PATCHES");
+    if (!list || !*list) { fprintf(stderr, "[by3] game patches: none (BY3_PATCHES)\n"); return; }
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list);
+    for (char *save = NULL, *s = strtok_r(buf, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
+        for (const char *c = s; *c; c++) if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) runtime_fail("BY3_PATCHES: bad patch name");
+        apply_file(main_module, s);
+    }
+}
+
+/* The TotK host hooks the shared graphics layer and the input keys call keep their names and answer "off". */
+void runtime_frame_step_pin(double ms) { (void)ms; }
+void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+int runtime_output_mode_cycle(void) { return 0; }
+int runtime_aspect_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_ALC)
+#include "game_patches.h"
+#include <libkern/OSCacheControl.h>
+#include <mach/mach_init.h>
+#include <mach/mach_vm.h>
+#include <string.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Astral Chain: the player's 1.0.1 exefs patches (60 fps, 900p, LOD, film grain), applied to main after relocation and
+   before its text is sealed. scripts/prepare_patches.py turns each .pchtxt into patches/<slug>.tsv ("offset new orig",
+   hex), already checked against the original image and the rewrite; here every site is checked again against the loaded
+   bytes, and a mismatch stops the start (a wrong version or a rewritten word must never be patched).
+   ALC_PATCHES=<slug>,<slug>,... picks them (the launcher sets it from the settings; unset or empty: none). */
+/* The logic-step floor of the 60 FPS patch adapts to the actual present pace. The floor exists so the logic
+   advances a whole 30-fps step when a frame's work is less than one: at a 60 fps pace that is 0.5 (half a step
+   per 16.7 ms frame — the whole point of the patch), but the pace can legitimately be 30 fps — the interp "30+30"
+   mode paces presents at exactly 1/30 s, and an interval of 2 does the same without the patch — while a frame's
+   measured work stays ~17 ms (present waits are not counted). A constant 0.5 floor then halves the game speed
+   (the "slow motion" a player gets when dropping to 30). The graphics layer reports each present's gap; the floor
+   is rewritten in place (the loader's text is RX, so it takes an mprotect round trip) to gap/16.7*0.5, quantized
+   to a quarter step. At every pace this equals the stock behaviour: 0.5 at 60, 1.0 at 30, 1.5 at 20. */
+static const struct { float floor; uint32_t fmov, movw; } STEP_FLOORS[] = {
+    {0.50f, 0x1E2C1001u, 0x52A7E008u},   // fmov s1, #0.5        | mov w8, #0x3f000000
+    {0.75f, 0x1E2D1001u, 0x52A7E808u},   // fmov s1, #0.75       | mov w8, #0x3f400000
+    {1.00f, 0x1E2E1001u, 0x52A7F008u},   // fmov s1, #1.0        | mov w8, #0x3f800000
+    {1.25f, 0x1E2E9001u, 0x52A7F408u},   // fmov s1, #1.25       | mov w8, #0x3fa00000
+    {1.50f, 0x1E2F1001u, 0x52A7F808u},   // fmov s1, #1.5        | mov w8, #0x3fc00000
+    {1.75f, 0x1E2F9001u, 0x52A7FC08u},   // fmov s1, #1.75       | mov w8, #0x3fe00000
+    {2.00f, 0x1E201001u, 0x52A80008u},   // fmov s1, #2.0        | mov w8, #0x40000000
+};
+#define STEP_FLOOR_SITES 3
+static const uint32_t STEP_FLOOR_AT[STEP_FLOOR_SITES] = {0x91dc94, 0x91dca0, 0x91dcac};
+static const uint32_t STEP_FLOOR_WAS[STEP_FLOOR_SITES] = {0x1e2c1001u, 0x1e2c1001u, 0x52a7e008u};   // the patch's 0.5
+static int step_floor_live;              // the 60 fps patch applied and the sites still read the patch words
+static float step_floor_now = 0.5f;
+static Module *patched_main;
+static int floor_index(float floor) {
+    for (int i = 0; i < (int)(sizeof STEP_FLOORS / sizeof *STEP_FLOORS); i++) if (STEP_FLOORS[i].floor == floor) return i;
+    return -1;
+}
+static void set_step_floor(float floor) {
+    if (!patched_main || !step_floor_live) return;
+    int best = floor_index(floor), ci = floor_index(step_floor_now);
+    if (best < 0 || best == ci) return;
+    uintptr_t lo = (uintptr_t)patched_main->base + (STEP_FLOOR_AT[0] & ~0xfffull);
+    for (int i = 0; i < STEP_FLOOR_SITES; i++) {
+        uint32_t w = *(uint32_t *)((uintptr_t)patched_main->base + STEP_FLOOR_AT[i]);
+        uint32_t cur = i == 2 ? STEP_FLOORS[ci].movw : STEP_FLOORS[ci].fmov;
+        uint32_t neww = i == 2 ? STEP_FLOORS[best].movw : STEP_FLOORS[best].fmov;
+        if (w != cur && w != neww && w != STEP_FLOOR_WAS[i])
+            { fprintf(stderr, "[alc] step floor main+%#x reads %08x, not a known floor word; leaving it\n", STEP_FLOOR_AT[i], w); return; }
+    }
+    /* mprotect reports EINVAL across the loader's sub-mappings; the Mach call handles the same range fine. Keep EXECUTE:
+       the game's own timer thread runs inside this page every frame, and a page without execute faults on its next
+       instruction fetch (a real crash seen as an instruction abort at main+0x91dbb0). The stores are aligned 32-bit
+       writes, so a thread running between them only ever sees one of the two floors, never a torn instruction. */
+    if (mach_vm_protect(mach_task_self(), (mach_vm_address_t)lo, 0x2000, FALSE, VM_PROT_READ | VM_PROT_WRITE | 0x04)) {
+        fprintf(stderr, "[alc] step floor: raising the text to RW failed\n");
+        return;
+    }
+    for (int i = 0; i < STEP_FLOOR_SITES; i++) {
+        uint32_t w = i == 2 ? STEP_FLOORS[best].movw : STEP_FLOORS[best].fmov;
+        *(uint32_t *)((uintptr_t)patched_main->base + STEP_FLOOR_AT[i]) = w;
+        sys_icache_invalidate((void *)((uintptr_t)patched_main->base + STEP_FLOOR_AT[i]), 4);
+    }
+    mach_vm_protect(mach_task_self(), (mach_vm_address_t)lo, 0x2000, FALSE, VM_PROT_READ | 0x04);   // VM_PROT_EXEC
+    step_floor_now = STEP_FLOORS[best].floor;
+    fprintf(stderr, "[alc] step floor -> %.2f (present pace changed; logic speed follows the pace, not the work time)\n", step_floor_now);
+}
+void runtime_game_patches_note_present_gap(float ms) {
+    if (!step_floor_live) return;
+    static float hist[32]; static int n, at;   // the pace is the median gap: one loading hitch must not move it
+    if (ms > 60.0f) return;                    // loading frames are not a pace
+    hist[at % 32] = ms; at++; if (n < 32) n++;
+    if (n < 12) return;
+    float v[32];
+    for (int i = 0; i < n; i++) v[i] = hist[(at - n + i) % 32];
+    for (int i = 1; i < n; i++) { float x = v[i]; int j = i - 1; while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j--; } v[j + 1] = x; }
+    float med = n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
+    float floor = med / 16.667f * 0.5f;
+    floor = floor < 0.5f ? 0.5f : floor > 2.0f ? 2.0f : floor;
+    float q = roundf(floor * 4.0f) / 4.0f;
+    if (fabsf(q - step_floor_now) >= 0.125f) set_step_floor(q);
+}
+
+static int hexbytes(const char *s, uint8_t *out, size_t cap, size_t *n) {
+    size_t k = 0;
+    for (; s[0] && s[1] && s[0] != '\t' && s[0] != '\n'; s += 2) {
+        unsigned v; if (k == cap || sscanf(s, "%2x", &v) != 1) return 0;
+        out[k++] = (uint8_t)v;
+    }
+    *n = k; return k > 0;
+}
+static void apply_file(Module *m, const char *slug) {
+    char path[512]; snprintf(path, sizeof path, "patches/%s.tsv", slug);
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "[alc] patch %s: %s missing (scripts/prepare_patches.py)\n", slug, path); runtime_fail("game patch table missing"); }
+    char line[4096]; unsigned applied = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        uint64_t off = strtoull(line, NULL, 0); char *a = strchr(line, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        uint8_t now[1024], was[1024]; size_t nn, nw;
+        if (!a || !b || !hexbytes(a + 1, now, sizeof now, &nn) || !hexbytes(b + 1, was, sizeof was, &nw) || nn != nw)
+            runtime_fail("malformed game patch table");
+        /* Patches live in .text, or entirely inside the assembler padding between .text and .rodata —
+           original dead bytes, mapped r-x with the text (the 60 FPS whole-tick cave lives there). */
+        if (off + nn > m->text_end && !(off >= m->text_end && off + nn <= m->ro_off))
+            runtime_fail("game patch in the rewrite area");
+        if (off + nn > m->file_size) runtime_fail("game patch beyond main");
+        if (memcmp(m->base + off, was, nw)) { fprintf(stderr, "[alc] patch %s at main+%#llx: original bytes differ\n", slug, (unsigned long long)off); runtime_fail("game patch does not match this game version"); }
+        memcpy(m->base + off, now, nn); sys_icache_invalidate(m->base + off, nn); applied++;
+    }
+    fclose(f);
+    fprintf(stderr, "[alc] game patch %s: %u sites\n", slug, applied);
+}
+void runtime_game_patches(Module *main_module) {
+    patched_main = main_module;
+    const char *list = getenv("ALC_PATCHES");
+    if (!list || !*list) { fprintf(stderr, "[alc] game patches: none (ALC_PATCHES)\n"); return; }
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list);
+    for (char *save = NULL, *s = strtok_r(buf, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
+        for (const char *c = s; *c; c++) if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) runtime_fail("ALC_PATCHES: bad patch name");
+        apply_file(main_module, s);
+    }
+    /* the step-floor sites exist only with the 60 fps patch: all three still read the patch words? */
+    step_floor_live = 1;
+    for (int i = 0; i < STEP_FLOOR_SITES; i++)
+        if (*(uint32_t *)((uintptr_t)main_module->base + STEP_FLOOR_AT[i]) != STEP_FLOOR_WAS[i]) step_floor_live = 0;
+    if (step_floor_live) fprintf(stderr, "[alc] adaptive step floor armed (0.5 at a 60 fps pace, 1.0 at 30, 1.5 at 20)\n");
+}
+
+/* The TotK tree's settings panel and its picture controls: Astral Chain offers the MetalFX output upscale (key 3) and
+   the HUD, not TotK's aspect / output-mode / render-resolution modes, so those answer "not offered" here. The panel's
+   rows are built from what exists (the launcher's presets remain the place for resolution). */
+int runtime_render_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+int runtime_output_mode(void) { return 0; }   /* OUTPUT_MODE_OFF: the launcher owns resolution */
+int runtime_output_modes(void) { return 0; }
+int runtime_output_mode_set(int mode) { (void)mode; return 0; }
+int runtime_output_native(int mode, unsigned *w, unsigned *h) { (void)mode; (void)w; (void)h; return 0; }
+int runtime_aspect_set_ratio(float r) { (void)r; return 0; }
+float runtime_aspect_ratio(void) { return 0; }
+float runtime_aspect_start(void) { return 0; }
+void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
+void runtime_audio_hold(int on) { (void)on; }
+void runtime_audio_output_restart(int recreate) { (void)recreate; }
+int runtime_phone_fps(void) { return 60; }
+void runtime_phone_fps_set(int fps) { (void)fps; }
+
+/* The TotK host hooks the shared graphics layer and the input keys call keep their names and answer "off". */
+void runtime_frame_step_pin(double ms) { (void)ms; }
+void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+/* Key 3 cycles the MetalFX output upscale (the present stage that sharpens into windows and full-screen draws larger
+   than the game's 1600x900 canvas). Astral Chain has no TotK 2K modes behind it; in a 1:1 window both states look the
+   same, the switch shows once the window or the full-screen draw exceeds the canvas. */
+extern int mfxup_enabled(void);
+extern void mfxup_set(int on);
+extern int mfxup_output_enabled(void);
+extern void mfxup_output_set(int on);
+int runtime_output_mode_cycle(void) {
+    /* The scaler has a master switch (TOTK_MFX_UPSCALE) AND an output-stage switch; without the master the key
+       would flip the second one against a closed first and nothing would change. Flip both. */
+    int on = !mfxup_output_enabled();
+    mfxup_set(on);
+    mfxup_output_set(on);
+    fprintf(stderr, "[alc] key 3: MetalFX output upscale %s\n", on ? "on" : "off");
+    return 1;
+}
+int runtime_aspect_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_DREAD)
+#include "game_patches.h"
+#include <stdint.h>
+
+/* Metroid Dread 2.1.0 has no game-code patches yet. One would be checked against the original instruction words before
+   it is written, as TotK's and Bayonetta 3's are. */
+void runtime_game_patches(Module *main_module) { (void)main_module; }
+
+/* The TotK host hooks the shared graphics layer and the input keys call keep their names and answer "off". */
+void runtime_frame_step_pin(double ms) { (void)ms; }
+void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+int runtime_output_mode_cycle(void) { return 0; }
+int runtime_aspect_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_EOW)
+#include "game_patches.h"
+#include <libkern/OSCacheControl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Echoes of Wisdom: the player's 1.1.0 exefs patches (none prepared yet; mechanism from games/by3), applied to main after relocation and
+   before its text is sealed. scripts/prepare_patches.py turns each .pchtxt into patches/<slug>.tsv ("offset new orig",
+   hex), already checked against the original image and the rewrite; here every site is checked again against the loaded
+   bytes, and a mismatch stops the start (a wrong version or a rewritten word must never be patched).
+   EOW_PATCHES=<slug>,<slug>,... picks them (the launcher sets it from the settings; unset or empty: none). */
+static int hexbytes(const char *s, uint8_t *out, size_t cap, size_t *n) {
+    size_t k = 0;
+    for (; s[0] && s[1] && s[0] != '\t' && s[0] != '\n'; s += 2) {
+        unsigned v; if (k == cap || sscanf(s, "%2x", &v) != 1) return 0;
+        out[k++] = (uint8_t)v;
+    }
+    *n = k; return k > 0;
+}
+static void apply_file(Module *m, const char *slug) {
+    char path[512]; snprintf(path, sizeof path, "patches/%s.tsv", slug);
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "[eow] patch %s: %s missing (scripts/prepare_patches.py)\n", slug, path); runtime_fail("game patch table missing"); }
+    char line[4096]; unsigned applied = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        uint64_t off = strtoull(line, NULL, 0); char *a = strchr(line, '\t'), *b = a ? strchr(a + 1, '\t') : NULL;
+        uint8_t now[1024], was[1024]; size_t nn, nw;
+        if (!a || !b || !hexbytes(a + 1, now, sizeof now, &nn) || !hexbytes(b + 1, was, sizeof was, &nw) || nn != nw)
+            runtime_fail("malformed game patch table");
+        if (off + nn > m->text_end && off < m->ro_off) runtime_fail("game patch in the rewrite area");
+        if (off + nn > m->file_size) runtime_fail("game patch beyond main");
+        if (memcmp(m->base + off, was, nw)) { fprintf(stderr, "[eow] patch %s at main+%#llx: original bytes differ\n", slug, (unsigned long long)off); runtime_fail("game patch does not match this game version"); }
+        memcpy(m->base + off, now, nn); sys_icache_invalidate(m->base + off, nn); applied++;
+    }
+    fclose(f);
+    fprintf(stderr, "[eow] game patch %s: %u sites\n", slug, applied);
+}
+void runtime_game_patches(Module *main_module) {
+    const char *list = getenv("EOW_PATCHES");
+    if (!list || !*list) { fprintf(stderr, "[eow] game patches: none (EOW_PATCHES)\n"); return; }
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list);
+    for (char *save = NULL, *s = strtok_r(buf, ",", &save); s; s = strtok_r(NULL, ",", &save)) {
+        for (const char *c = s; *c; c++) if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) runtime_fail("EOW_PATCHES: bad patch name");
+        apply_file(main_module, s);
+    }
+}
+
+/* The TotK host hooks the shared graphics layer calls keep their names and answer "off" (keys 2-4, which called the
+   output and aspect ones, are gone: the settings panel replaced them). */
+void runtime_frame_step_pin(double ms) { (void)ms; }
+void runtime_frame_step_update(uint64_t now_ns) { (void)now_ns; }
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+int runtime_output_res_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#elif defined(GAME_XCX)
+#include "game_patches.h"
+#include "game_version.h"
+#include "movie_host.h"
+#include <TargetConditionals.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Independent native adaptation of jmars125/xcx-recomp (MIT),
+   feb125c975924331da8ca5365f39d7a6548d6eed: recomp/patches-upd.txt and
+   runtime/frame_rate.c. See third_party/COPIES.md. These are 2.0.0 sites,
+   checked against the already hash-verified loaded image before ANY write.
+   No generated image on disk is modified. The unsafe getter/mode patches
+   from the reference are deliberately excluded. */
+typedef struct { uint32_t offset, original; unsigned count; uint32_t words[4]; } Site;
+/* A word below 32 encodes ADRP xN to the private timing page. */
+static const Site sites[] = {
+ {0x13db540,0x52800040,1,{0x52800020}},
+ {0x13baa34,0x72a79108,2,{8,0xb9404108}},
+ {0x13a9af4,0x1e210800,2,{8,0xbd404900}},
+ {0xa1f05c,0x1e27d001,2,{9,0xbd404521}},
+ {0x56d40,0x72a7a108,2,{8,0xb9404108}},
+ {0x1e28e0,0x1e204100,3,{9,0xbd404d20,0x1e200900}},
+ {0x1e291c,0x1e204100,3,{9,0xbd404d20,0x1e200900}},
+ {0xeb408,0x1e204100,3,{9,0xbd404d20,0x1e200900}},
+ {0x5c6284,0x1e213800,4,{8,0xbd404d02,0x1e220821,0x1e213800}},
+ {0xab700,0xbd40b6a8,4,{8,0xbd40b6a8,0xbd404d10,0x1e300908}},
+ {0xe5e8c,0x1e280800,4,{0,0xbd404c01,0x1e280800,0x1e210800}},
+ {0xe5860,0x1e214000,4,{8,0xbd404d01,0x1e214000,0x1e210800}},
+ {0xe5eec,0x1e3e1001,2,{8,0xbd404d01}},
+ {0xe5ef0,0x1e212800,1,{0x1e213800}},
+ {0x23efe8,0x5286f7a8,1,{8}},
+ {0x23efec,0x72b6b0c8,1,{0xd503201f}},
+ {0x23eff8,0x1e270101,1,{0xbd404101}},
+ {0x23effc,0x1e212800,1,{0x1e213800}},
+ {0x927e4c,0x1e201821,4,{9,0xbd404121,0x1e220003,0x1e230821}},
+ {0x927e50,0x1e201840,1,{0x1e210840}},
+ {0xa1116c,0xbd489501,4,{0xbd489501,11,0xbd404d65,0x1e250821}},
+ {0xa11180,0xbd489501,4,{0xbd489501,11,0xbd404d65,0x1e250821}},
+ {0xa1126c,0xbd489500,4,{0xbd489500,8,0xbd404d02,0x1e220800}}
+};
+static _Atomic uint32_t *timing;
+static uint8_t *game;
+static unsigned limit, sample_count, sample_next;
+static int was_cut, trace;
+static uint64_t last_ns, trace_start, trace_frames;
+static double samples[5], trace_steps;
+
+static uint32_t branch(uint64_t from, uint64_t to) {
+ int64_t delta=(int64_t)to-(int64_t)from;
+ if((delta&3)||delta<-(1LL<<27)||delta>=(1LL<<27))runtime_fail("XCX timing branch range");
+ return 0x14000000|((uint32_t)(delta>>2)&0x3ffffff);
+}
+static uint32_t page(unsigned reg, uint64_t from, uint64_t to) {
+ int64_t delta=(int64_t)(to>>12)-(int64_t)(from>>12);
+ if(delta<-(1LL<<20)||delta>=(1LL<<20))runtime_fail("XCX timing page range");
+ uint32_t imm=(uint32_t)delta&0x1fffff;
+ return 0x90000000|((imm&3)<<29)|((imm>>2)<<5)|reg;
+}
+static void store_float(unsigned i, float f) {
+ uint32_t bits;memcpy(&bits,&f,4);atomic_store_explicit(timing+i,bits,memory_order_release);
+}
+static void clock_store(double seconds, int cut) {
+ store_float(0,(float)(cut?1.0/60:seconds));
+ store_float(1,(float)(cut?60:1/seconds));
+ store_float(2,(float)(cut?1.0/30:1.0/limit));
+ store_float(3,(float)(cut?1:30*seconds));
+}
+void runtime_game_patches(Module *main_module) {
+ const char *e=getenv("XCX_FPS_LIMIT");
+ if(!e||!strcmp(e,"30")) { fprintf(stderr,"[xcx] timing: original 30 FPS\n");return; }
+ if(strcmp(e,"60")&&strcmp(e,"120"))runtime_fail("XCX_FPS_LIMIT: use 30, 60 or 120");
+#if TARGET_OS_IPHONE
+ runtime_fail("XCX timing experiment needs macOS");
+#endif
+ if(strcmp(TOTK_GAME_VERSION,"2.0.0"))runtime_fail("XCX timing experiment needs verified 2.0.0");
+ const char *hz=getenv("DM_PRESENT_HZ"),*itv=getenv("DM_PRESENT_INTERVAL"),*mfx=getenv("TOTK_MFX");
+ if((hz&&strcmp(hz,e))||(itv&&strcmp(itv,"game"))||(mfx&&strcmp(mfx,"0")))
+  runtime_fail("XCX timing experiment conflicts with present pacing or interpolation");
+ Module *m=main_module;
+ if(strcmp(m->name,"main")||m->text_end!=0x1735050||m->ro_off!=0x1736000||
+    m->file_size>SIZE_MAX-0x7fff)runtime_fail("XCX timing image layout");
+ size_t data=(m->file_size+0x3fff)&~(size_t)0x3fff;
+ if(m->file_size<m->ro_off||m->size<data+0x4000||((uintptr_t)m->base&0x3fff))runtime_fail("XCX timing private page");
+ size_t cave=(m->text_end+15)&~(size_t)15,used=0;
+ /* Prepare every word and branch in a local plan first. A late mismatch must
+    leave all earlier sites, the cave and the timing page untouched. */
+ uint32_t replacement[sizeof sites/sizeof *sites], cave_words[128];
+ for(size_t i=m->text_end;i<m->ro_off;i++)if(m->base[i])runtime_fail("XCX timing cave is occupied");
+ for(size_t i=0;i<sizeof sites/sizeof *sites;i++) {
+  const Site *s=sites+i;uint32_t original;memcpy(&original,m->base+s->offset,4);
+  if(original!=s->original)runtime_fail("XCX timing original instruction mismatch");
+  int trampoline=s->count>1;
+  uint64_t pc=(uintptr_t)m->base+(trampoline?cave+used*4:s->offset);
+  replacement[i]=trampoline?branch((uintptr_t)m->base+s->offset,pc):s->words[0];
+  for(unsigned j=0;j<s->count;j++) {
+   uint32_t w=s->words[j];if(w<32)w=page(w,pc+j*4,(uintptr_t)m->base+data);
+   if(trampoline) { if(used>=127)runtime_fail("XCX timing cave plan full");cave_words[used++]=w; }
+   else replacement[i]=w;
+  }
+  if(trampoline)cave_words[used++]=branch(pc+s->count*4,(uintptr_t)m->base+s->offset+4);
+ }
+ if(cave+used*4>m->ro_off)runtime_fail("XCX timing cave too small");
+ if(setenv("DM_PRESENT_HZ",e,1)||setenv("TOTK_UNCAPPED","0",1))runtime_fail("XCX timing pacing environment");
+ memcpy(m->base+cave,cave_words,used*4);
+ for(size_t i=0;i<sizeof sites/sizeof *sites;i++)memcpy(m->base+sites[i].offset,replacement+i,4);
+ limit=(unsigned)strtoul(e,NULL,10);game=m->base;
+ timing=(_Atomic uint32_t *)(m->base+data+0x40);clock_store(1.0/limit,0);
+ const char *t=getenv("XCX_FPS_TRACE");trace=t&&!strcmp(t,"1");
+ fprintf(stderr,"[xcx] experimental %u FPS: 23 checked timing sites, camera/battle/menu/sky steps, cutscenes 30 FPS\n",limit);
+}
+
+/* The existing present hook runs on the guest's presenting thread. Aligned
+   whole-word stores match the game's scalar loads; the private page remains
+   writable after text is sealed. Long loading gaps restart the average. */
+void runtime_frame_step_pin(double ms) { (void)ms; }
+void runtime_frame_step_update(uint64_t now_ns) {
+ if(!timing)return;
+ uint32_t event=__atomic_load_n((uint32_t *)(game+0x1fefaf4),__ATOMIC_ACQUIRE);
+ int cut=event>=2||movie_host_playing();
+ double seconds=1.0/limit;
+ if(last_ns&&now_ns>last_ns) {
+  double delta=(now_ns-last_ns)/1e9;
+  if(delta<0.25&&cut==was_cut) {
+   if(delta>1.0/15)delta=1.0/15;
+   if(delta<0.001)delta=0.001;
+   samples[sample_next]=delta;sample_next=(sample_next+1)%5;
+   if(sample_count<5)sample_count++;
+   seconds=0;for(unsigned i=0;i<sample_count;i++)seconds+=samples[i];seconds/=sample_count;
+  } else sample_count=sample_next=0;
+ }
+ __atomic_store_n((uint32_t *)(game+0x1d943a0),cut?2:1,__ATOMIC_RELEASE);
+ clock_store(seconds,cut);was_cut=cut;last_ns=now_ns;
+ if(trace) {
+  if(!trace_start)trace_start=now_ns;
+  else { trace_frames++;trace_steps+=cut?1.0/30:seconds; }
+  if(trace_frames>=120) {
+   double wall=(now_ns-trace_start)/1e9;
+   fprintf(stderr,"[xcx-fps] cap=%u rendered=%.2f step/wall=%.3f cut=%d\n",limit,trace_frames/wall,trace_steps/wall,cut);
+   trace_start=now_ns;trace_frames=0;trace_steps=0;
+  }
+ }
+}
+int runtime_output_res(unsigned *w, unsigned *h) { (void)w; (void)h; return 0; }
+uint64_t runtime_output_res_extra_bytes(void) { return 0; }
+uint64_t runtime_output_size_current(void) { return (uint64_t)1080 << 32 | 1920; }
+int runtime_output_res_toggle(void) { return 0; }
+int runtime_output_mode_cycle(void) { return 0; }
+int runtime_aspect_toggle(void) { return 0; }
+float runtime_aspect_now(void) { return 0; }
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_ODYSSEY)
@@ -954,5 +1422,6 @@ float runtime_aspect_now(void) { return 0; }
 int runtime_aspect_step(void) { return -1; }
 void runtime_aspect_view(double w, double h) { (void)w; (void)h; }
 int runtime_aspect_toggle(void) { return 0; }
+#endif
 #endif
 #endif

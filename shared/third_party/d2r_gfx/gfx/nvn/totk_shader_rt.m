@@ -9,7 +9,10 @@
 #include "totk_ui_lang.h"
 #include <TargetConditionals.h>
 #include "totk_shader_rt.h"
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #include "dm_signpost.h"
+#endif
 #include "dmsh_chain.h"
 #include "../../host/hle.h"
 #include <CommonCrypto/CommonDigest.h>
@@ -22,14 +25,20 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <stdatomic.h>
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #include <os/lock.h>
 #define TOTK_SEED_OVERLAY 1   // this runtime reads a sealed seed where it is (totk_rt_file), as games/totk's
+#endif
 #include "totk_shader_seed.h"
 #include "totk_shader_contrib.h"
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 /* Distinct variants missed this run (the iPhone's shader box, hud_panel.inc), as Tears of the Kingdom's totk_shader_rt.m. */
 _Atomic uint64_t g_missed;
 uint64_t totk_rt_missed(void) { return atomic_load(&g_missed); }
+#endif
 #endif
 extern void runtime_boot_status(const char *,const char *) __attribute__((weak_import));
 extern void runtime_boot_count(const char *,uint64_t,uint64_t) __attribute__((weak_import));
@@ -46,6 +55,8 @@ static NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *g_vari
 static NSMutableSet<NSString *> *g_msl_checked;
 static FILE *g_svc_in, *g_svc_out;
 static NSString *g_root, *g_dir;
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 /* The seed inside the signed app is read where it is instead of being copied into the cache (totk_shader_seed.h
    totk_seed_sealed), as games/totk's (user 2026-12-09: "必须和 塞尔达 统一"; Mario Kart 8 Deluxe's first start spent 29 s
    checking and cloning 90,997 seed files). Its files are taken from there (totk_rt_file); the cache holds the rest
@@ -75,6 +86,7 @@ static void seed_mark_broken(NSString *name) {
    libraries, so the variant lookup takes its variants without reading their source again (games/totk: reading the whole
    source on the replay's thread held replays over 100 ms, 2026-11-17). */
 static BOOL g_seed_sealed;
+#endif
 static uint64_t g_translated;
 /* The bottom-left box (nvn_mtl.m shader_overlay_prepare): variants new to the cache this run, when the last one came,
    and the variants in the cache (counted once in the background, plus the new ones since). */
@@ -83,6 +95,10 @@ static _Atomic int64_t g_cached_variants = -1;
 
 static NSString *root_dir(void) {   // native-port/ (the executable lives in native-port/build/)
     if (g_root) return g_root;
+#if defined(GAME_XCX)
+    const char *work=getenv("XCX_SHADER_ROOT");
+    if(work&&*work){g_root=@(work);return g_root;}
+#endif
     char path[4096]; uint32_t n = sizeof path;
     if (_NSGetExecutablePath(path, &n)) die("executable path too long");
     g_root = [[[@(path) stringByResolvingSymlinksInPath] stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
@@ -98,6 +114,29 @@ NSString *totk_rt_dir(void) {
         g_dir = e ? @(e) : [root_dir() stringByAppendingFormat:@"/build/shader-cache/rt-%s", DMSH_CHAIN];
 #endif
         [NSFileManager.defaultManager createDirectoryAtPath:g_dir withIntermediateDirectories:YES attributes:nil error:nil];
+#if defined(GAME_ALC)
+        /* The shader seed the app carries (Contents/Resources/shader-seed, the launcher sets TOTK_SHADER_SEED_DIR): the
+           translations and their per-shader index files, copied once into this session's cache — the same "import into
+           the local cache if needed" step as the TotK tree's packed seed, in the loose form this fork's translator
+           writes (a marker file keeps later starts from walking the folder again). */
+        { const char *seedPath = getenv("TOTK_SHADER_SEED_DIR");
+          if (seedPath && *seedPath) {
+            NSString *marker = [g_dir stringByAppendingPathComponent:@".seed-imported"];
+            if (![NSFileManager.defaultManager fileExistsAtPath:marker]) {
+                NSFileManager *fm = NSFileManager.defaultManager;
+                NSUInteger imported = 0, seen = 0;
+                for (NSString *name in [fm contentsOfDirectoryAtPath:@(seedPath) error:nil]) {
+                    NSString *from = [@(seedPath) stringByAppendingPathComponent:name];
+                    NSString *to = [g_dir stringByAppendingPathComponent:name];
+                    seen++;
+                    if ([fm fileExistsAtPath:to]) continue;
+                    if ([fm copyItemAtPath:from toPath:to error:nil]) imported++;
+                }
+                [[@"" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:marker atomically:YES];
+                LOG("[shader-seed] 导入 App 附带的着色器文件 %lu / %lu 个（%s）；首次启动即可预热", (unsigned long)imported, (unsigned long)seen, seedPath);
+            }
+          } }
+#endif
         const char *seedMode = getenv("TOTK_SHADER_SEED");
         if (!(seedMode && !strcmp(seedMode, "off"))) {
             NSError *error = nil;
@@ -107,6 +146,8 @@ NSString *totk_rt_dir(void) {
             totk_seed_progress = seed_progress;
             NSDictionary *seed = totk_seed_import(source, g_dir, &error);
             totk_seed_progress = NULL;
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
             if ([seed[@"overlay"] isKindOfClass:NSArray.class]) {   // read in place (totk_seed_sealed)
                 g_seed_dir = source; g_seed_names = [NSSet setWithArray:seed[@"overlay"]]; g_seed_sealed = [seed[@"sealed"] boolValue];
                 g_seed_prefix = [source stringByAppendingString:@"/"]; seed_image_open(&g_seed_img, source);
@@ -127,6 +168,7 @@ NSString *totk_rt_dir(void) {
                     }
                 if (cached) LOG("[shader-seed] 本机缓存里已有 %lu 个同名变体（以前导入的或重新翻译的）：这些读缓存里的", (unsigned long)cached);
             }
+#endif
             if (!seed) {   // 2026-10-18: a damaged bundle or a full disk used to end the game here with nothing on screen. The
                            // cache stays usable (totk_seed_import writes shader files before the indexes that name them),
                            // so play on and translate shaders as they first appear, as before the prepared shaders existed.
@@ -137,12 +179,20 @@ NSString *totk_rt_dir(void) {
             }
             if ([seed[@"available"] boolValue]) {
                 unsigned long long imported=[seed[@"imported_files"] unsignedLongLongValue];
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+                LOG("[shader-seed] 发现随 App 准备的着色器 %llu 个，导入 %llu 个文件；首次启动即可预热",
+                    [seed[@"shaders"] unsignedLongLongValue], imported);
+#else
                 LOG("[shader-seed] 发现随 App 准备的着色器 %llu 个，导入 %llu 个文件%s；首次启动即可预热",
                     [seed[@"shaders"] unsignedLongLongValue], imported,
                     g_seed_dir ? "（App 包已签名，原地读取，不校验也不复制）" : "");
+#endif
                 if (runtime_boot_status) runtime_boot_status(TOTK_UI("着色器缓存已就绪","Shader cache ready"),imported
                     ? [NSString stringWithFormat:@(TOTK_UI("已导入 %llu 个预置文件，开始预热","Imported %llu prepared files; starting warm-up")),imported].UTF8String
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
                     : g_seed_dir ? TOTK_UI("直接读取 App 附带的着色器，无需导入；开始预热","Reading the shaders bundled with the app in place, nothing to import; starting warm-up")
+#endif
                     : TOTK_UI("本机缓存已存在，无需重新导入；开始预热","Local cache already present, nothing to import; starting warm-up"));
             } else if (runtime_boot_status && ![seed[@"failed"] boolValue]) runtime_boot_status(TOTK_UI("着色器缓存已就绪","Shader cache ready"),TOTK_UI("没有内置着色器种子，继续初始化图形","No bundled shader seed; continuing graphics setup"));
         }
@@ -157,13 +207,20 @@ NSString *totk_rt_dir(void) {
     return g_dir;
 }
 
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+static void service_start(void) {
+    if (g_svc_in) return;
+#else
 static void service_spawn(FILE **svc_in, FILE **svc_out) {
+#endif
     NSString *r = root_dir();
     int to[2], from[2];
     if (pipe(to) || pipe(from)) die("shader service pipes");
     posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, to[0], 0); posix_spawn_file_actions_adddup2(&fa, from[1], 1);
     posix_spawn_file_actions_addclose(&fa, to[1]); posix_spawn_file_actions_addclose(&fa, from[0]);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
     /* Only stdin / stdout (its own pipes) and stderr reach the service. Without this every worker inherited the earlier
        workers' pipe ends, so after the game exited each kept another's stdin open, never read EOF and lived on (35
        orphaned translators by 22 October 08:20, all holding Metal's shader cache open). */
@@ -174,6 +231,7 @@ static void service_spawn(FILE **svc_in, FILE **svc_out) {
     posix_spawnattr_t sa; posix_spawnattr_init(&sa); sigset_t none; sigemptyset(&none); posix_spawnattr_setsigmask(&sa, &none);
     // From games/totk: a service started from a GCD thread would inherit its blocked SIGCHLD and wait for spirv-cross for ever
     posix_spawnattr_setflags(&sa, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK);
+#endif
 #endif
     NSString *sc = [r stringByAppendingString:@"/build/spirv-cross/spirv-cross"];
     // The translator is the native program build/shader-service/totk_xlate (build_app.py / this game's packaging puts it
@@ -187,16 +245,32 @@ static void service_spawn(FILE **svc_in, FILE **svc_out) {
     pid_t pid;
     const char *argv[] = {native.UTF8String, "--service", "--spirv-cross", sc.UTF8String, "--out", totk_rt_dir().UTF8String,
                           "--chain", DMSH_CHAIN, NULL};
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    if (posix_spawn(&pid, argv[0], &fa, NULL, (char *const *)argv, environ)) die("start shader service %s", argv[0]);
+#else
     if (posix_spawn(&pid, argv[0], &fa, &sa, (char *const *)argv, environ)) die("start shader service %s", argv[0]);
+#endif
     if ((xe && *xe) || dm) LOG("[shader] translator %s, DebugMode %s", native.UTF8String, dm ? dm : "default");
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    posix_spawn_file_actions_destroy(&fa);
+#else
     posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&sa);
+#endif
     close(to[0]); close(from[1]);
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    g_svc_in = fdopen(to[1], "w"); g_svc_out = fdopen(from[0], "r");
+    if (!g_svc_in || !g_svc_out) die("shader service streams");
+#else
     *svc_in = fdopen(to[1], "w"); *svc_out = fdopen(from[0], "r");
     if (!*svc_in || !*svc_out) die("shader service streams");
+#endif
     LOG("[shader] runtime translation service started (pid %d, %s), cache %s", pid, native.UTF8String, totk_rt_dir().UTF8String);
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 static void service_start(void) { if (!g_svc_in) service_spawn(&g_svc_in, &g_svc_out); }
 
+#endif
 
 static NSString *hex(const uint8_t *p, size_t n) {
     NSMutableString *s = [NSMutableString stringWithCapacity:n * 2];
@@ -208,6 +282,8 @@ static NSString *json_string(id obj) {
     if (!d) die("shader request JSON");
     return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 /* A file of the translation cache by name, as games/totk's: the seed's own file while the seed is read in place (and the
    file is not one found broken or made again in the cache), else the cache's. */
 NSString *totk_rt_file(NSString *name) {
@@ -248,7 +324,10 @@ NSArray<NSString *> *totk_rt_list(void) {
     if (g_seed_dir) [all unionSet:g_seed_names];
     return [all.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
+#endif
 static NSString *index_path(NSString *shader) { return [totk_rt_dir() stringByAppendingFormat:@"/%@.variants", shader]; }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 static NSArray *variants_file(NSString *path) {
     NSData *d = totk_rt_read(path);
     NSArray *a = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
@@ -284,18 +363,23 @@ static void variant_put(NSMutableArray *records, NSDictionary *record) {
     for (NSUInteger i = 0; i < records.count; i++) if ([records[i][@"variant"] isEqual:record[@"variant"]]) { records[i] = record; return; }
     [records addObject:record];
 }
+#endif
 static NSMutableArray *variants_of(NSString *shader) {
     if (!g_variants) g_variants = [NSMutableDictionary dictionary];
     NSMutableArray *v = g_variants[shader];
     if (v) return v;
     NSData *d = [NSData dataWithContentsOfFile:index_path(shader)];
     NSArray *a = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    v = [NSMutableArray arrayWithArray:[a isKindOfClass:[NSArray class]] ? a : @[]];
+#else
     v = unique_variants([a isKindOfClass:NSArray.class] ? a : @[]);
     if ([a isKindOfClass:NSArray.class] && v.count != a.count)
         [[json_string(v) dataUsingEncoding:NSUTF8StringEncoding] writeToFile:index_path(shader) atomically:YES];
     NSString *seedIndex = [shader stringByAppendingString:@".variants"];   // the seed read in place: its rows first
     if (g_seed_dir && [g_seed_names containsObject:seedIndex])
         v = [totk_variants_join(variants_file([g_seed_dir stringByAppendingPathComponent:seedIndex]), v) mutableCopy];
+#endif
     g_variants[shader] = v;
     return v;
 }
@@ -303,6 +387,9 @@ static int deps_match(NSDictionary *deps, NSDictionary *ans) {
     NSDictionary *defaults = @{@"tex": @"2d", @"img": @{}, @"attr": @"float", @"fout": @"float"};
     for (NSString *kind in defaults) {
         NSDictionary *want = deps[kind], *have = ans[kind];
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+        for (NSString *slot in want) { id h = have[slot] ?: defaults[kind]; if (![h isEqual:want[slot]]) return 0; }
+#else
         for (NSString *slot in want) {
             id w = want[slot], h = have[slot];
             if (!h && [kind isEqualToString:@"attr"]) continue;
@@ -313,6 +400,7 @@ static int deps_match(NSDictionary *deps, NSDictionary *ans) {
             }
             if (![h isEqual:w]) return 0;
         }
+#endif
     }
     return 1;
 }
@@ -328,6 +416,216 @@ static int no_translator(void) {
     return v;
 #endif
 }
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
+NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, const uint8_t *code, NSDictionary *answers, NSArray *local) {
+    uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    pthread_mutex_lock(&g_rt_lock);
+    NSMutableArray *vs = variants_of(shader);
+    for (NSUInteger i = 0; i < vs.count; i++) {
+        NSDictionary *v = vs[i];
+        if (!deps_match(v[@"deps"], answers)) continue;
+        NSString *found = v[@"variant"];
+        if (!g_msl_checked) g_msl_checked = [NSMutableSet set];
+        BOOL checked = [g_msl_checked containsObject:found];
+        NSString *msl = checked ? nil :
+            [NSString stringWithContentsOfFile:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.metal", found]
+                                             encoding:NSUTF8StringEncoding error:nil];
+        if (!checked && (!msl || [msl containsString:@"double "] || [msl containsString:@"unsupported_GLSLstd450"] ||
+                          (stage == 5 && !totk_rt_msl_shared_ok(msl.UTF8String, totk_rt_compute_shared_request(control))))) {   // compute_shared.h: a threadgroup array too small for the kernel
+            [vs removeObjectAtIndex:i];  /* regenerate missing or previously un-compilable Metal variant */
+            break;
+        }
+        [g_msl_checked addObject:found];
+        pthread_mutex_unlock(&g_rt_lock);
+        return found;
+    }
+    uint32_t c1o, c1t; memcpy(&c1o, control + 0x700, 4); memcpy(&c1t, control + 0x704, 4);
+    if (!c1t || c1t > 16u << 20 || c1o > c1t || (stage != 5 && c1o < 0x30)) die("shader %s: code area %#x / c1 %#x", shader.UTF8String, c1t, c1o);
+    NSString *stage_name = stage == 0 ? @"vs" : stage == 1 ? @"ps" : stage == 5 ? @"cs" : nil;
+    if (!stage_name) die("shader %s: NVN stage %d has no translation chain (tessellation/geometry)", shader.UTF8String, stage);
+    uint8_t md[32]; NSMutableDictionary *skey = [answers mutableCopy]; if (stage == 5 && totk_rt_compute_shared_request(control)) skey[@"shared"] = @(totk_rt_compute_shared_request(control));   // compute_shared.h: its own variant name
+    NSData *ad = [json_string(skey) dataUsingEncoding:NSUTF8StringEncoding]; CC_SHA256(ad.bytes, (CC_LONG)ad.length, md);
+    NSString *variant = [NSString stringWithFormat:@"%@-%@", shader, hex(md, 6)];
+    NSString *code_path = [totk_rt_dir() stringByAppendingFormat:@"/%@.code", variant];
+    // Graphics code drops the 0x30-byte NVN header (the translator wants SPH + instructions); compute keeps it, as in D2R's build.
+    size_t skip = stage == 5 ? 0 : 0x30;
+    if (![[NSData dataWithBytes:code + skip length:c1t - skip] writeToFile:code_path atomically:YES]) die("write shader code %s", code_path.UTF8String);
+    NSMutableDictionary *rq = [NSMutableDictionary dictionaryWithDictionary:@{@"variant": variant, @"stage": stage_name, @"code": code_path, @"c1": hex(code + c1o, c1t - c1o)}];
+    [rq addEntriesFromDictionary:answers];
+    if (local) rq[@"local"] = local;
+    if (stage == 5 && totk_rt_compute_shared_request(control)) rq[@"shared"] = @(totk_rt_compute_shared_request(control));   // compute_shared.h
+    rq[@"depth_minus_w"] = totk_depth_near_minus_w() ? @YES : @NO;   // nvnDeviceSetDepthMode: NEAR_IS_MINUS_W needs the GL -> Metal clip-z conversion in every vertex shader
+    if (no_translator()) {
+    // No translator on the phone (Python + .NET + SPIRV-Cross): the variant cache is translated on the Mac and copied over.
+    // A miss records the complete request (with the guest code bytes) under shader-requests/ for ios/tools/fill_shaders.py.
+    rq[@"code_hex"] = hex(code + skip, c1t - skip);
+    [NSFileManager.defaultManager createDirectoryAtPath:@"shader-requests" withIntermediateDirectories:YES attributes:nil error:nil];
+    /* A miss no longer stops the game: the caller skips the draws / dispatches that need this variant (draw-skip reason
+       "shader-missing"). The request is written once per variant; after fill_shaders.py pushed the translation, the next
+       start compiles it in the background (totk_rt_warm_filled) and moves the request to shader-requests/done/. */
+    static NSMutableSet<NSString *> *missed; if (!missed) missed = [NSMutableSet set];
+    if (![missed containsObject:variant]) {
+        [missed addObject:variant];
+        [[json_string(rq) dataUsingEncoding:NSUTF8StringEncoding] writeToFile:[NSString stringWithFormat:@"shader-requests/%@.json", variant] atomically:YES];
+        totk_contrib_add(shader, answers);   // not in the prepared seed, so not in the shared shader list yet
+        LOG("[shader-miss] %s %s 不在手机的翻译缓存里：跳过用到它的绘制，请求已存 shader-requests/（第 %lu 个；在 Mac 上 ios/tools/fill_shaders.py 补上后下次启动预热）",
+            stage_name.UTF8String, variant.UTF8String, (unsigned long)missed.count);
+    }
+    pthread_mutex_unlock(&g_rt_lock);
+    return nil;
+    }
+    BOOL existed = [NSFileManager.defaultManager fileExistsAtPath:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.metal", variant]];   // a re-translation of a broken variant is not a new one
+    service_start();
+    fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
+    char line[2048];
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
+    if (![reply[@"ok"] boolValue]) {
+        LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
+            (unsigned long long)dm_nvn_frame_count(), stage_name.UTF8String, variant.UTF8String,
+            (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1e6, [[reply[@"error"] description] UTF8String]);
+        die("shader %s (%s) translation failed: %s", variant.UTF8String, stage_name.UTF8String, [[reply[@"error"] description] UTF8String]);
+    }
+    NSData *jd = [NSData dataWithContentsOfFile:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.json", variant]];
+    NSDictionary *refl = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
+    if (![refl isKindOfClass:[NSDictionary class]]) die("shader %s: reflection missing", variant.UTF8String);
+    [vs addObject:@{@"variant": variant, @"deps": refl[@"deps"] ?: @{}}];
+    [g_msl_checked addObject:variant];
+    [[json_string(vs) dataUsingEncoding:NSUTF8StringEncoding] writeToFile:index_path(shader) atomically:YES];
+    g_translated++;
+    if (!existed) { atomic_fetch_add(&g_new_variants, 1); atomic_store(&g_new_variant_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)); }   // discovered, translated, in the cache
+    if (!existed) totk_contrib_add(shader, refl[@"deps"] ?: @{});   // the seed would have had it if the shared list named it
+    if (getenv("TOTK_SURVEY_SHADER_LOG")) LOG("[survey-shader] frame %llu translated %s %s in %.2f ms%s",
+        (unsigned long long)dm_nvn_frame_count(), stage_name.UTF8String, variant.UTF8String,
+        (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1e6,
+        [refl[@"softfloat64"] boolValue] ? " (FP64 fallback)" : "");
+    if (g_translated <= 8 || g_translated % 100 == 0) LOG("[shader] translated %llu: %s %s", (unsigned long long)g_translated, stage_name.UTF8String, variant.UTF8String);
+    pthread_mutex_unlock(&g_rt_lock);
+    return variant;
+}
+
+void totk_rt_counts(uint64_t *fresh, int64_t *total, uint64_t *last_new_ns) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *dir = totk_rt_dir();
+        atomic_store(&g_new_at_count, atomic_load(&g_new_variants));
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{   // ~45,000 directory entries: not on the present thread
+            int64_t n = 0; DIR *d = opendir(dir.fileSystemRepresentation); struct dirent *e;
+            if (d) { while ((e = readdir(d))) { size_t l = strlen(e->d_name); if (l > 8 && !strcmp(e->d_name + l - 8, "_b.metal")) n++; } closedir(d); }
+            atomic_store(&g_cached_variants, n);
+        });
+    });
+    uint64_t f = atomic_load(&g_new_variants); int64_t t = atomic_load(&g_cached_variants);
+    if (fresh) *fresh = f;
+    if (total) *total = t < 0 ? -1 : t + (int64_t)(f - atomic_load(&g_new_at_count));
+    if (last_new_ns) *last_new_ns = atomic_load(&g_new_variant_ns);
+}
+#elif defined(GAME_EOW)
+NSString *totk_rt_variant(NSString *shader, int stage, const uint8_t *control, const uint8_t *code, NSDictionary *answers, NSArray *local) {
+    uint64_t started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    pthread_mutex_lock(&g_rt_lock);
+    NSMutableArray *vs = variants_of(shader);
+    for (NSUInteger i = 0; i < vs.count; i++) {
+        NSDictionary *v = vs[i];
+        if (!deps_match(v[@"deps"], answers)) continue;
+        NSString *found = v[@"variant"];
+        if (!g_msl_checked) g_msl_checked = [NSMutableSet set];
+        BOOL checked = [g_msl_checked containsObject:found];
+        NSString *msl = checked ? nil :
+            [NSString stringWithContentsOfFile:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.metal", found]
+                                             encoding:NSUTF8StringEncoding error:nil];
+        if (!checked && (!msl || [msl containsString:@"double "] || [msl containsString:@"unsupported_GLSLstd450"] ||
+                          (stage == 5 && !totk_rt_msl_shared_ok(msl.UTF8String, totk_rt_compute_shared_request(control))))) {   // compute_shared.h: a threadgroup array too small for the kernel
+            [vs removeObjectAtIndex:i];  /* regenerate missing or previously un-compilable Metal variant */
+            break;
+        }
+        [g_msl_checked addObject:found];
+        pthread_mutex_unlock(&g_rt_lock);
+        return found;
+    }
+    uint32_t c1o, c1t; memcpy(&c1o, control + 0x700, 4); memcpy(&c1t, control + 0x704, 4);
+    if (!c1t || c1t > 16u << 20 || c1o > c1t || (stage != 5 && c1o < 0x30)) die("shader %s: code area %#x / c1 %#x", shader.UTF8String, c1t, c1o);
+    NSString *stage_name = stage == 0 ? @"vs" : stage == 1 ? @"ps" : stage == 5 ? @"cs" : nil;
+    if (!stage_name) die("shader %s: NVN stage %d has no translation chain (tessellation/geometry)", shader.UTF8String, stage);
+    uint8_t md[32]; NSMutableDictionary *key = [answers mutableCopy];
+    if (stage == 5 && totk_rt_compute_shared_request(control)) key[@"shared"] = @(totk_rt_compute_shared_request(control));   // its own variant name
+    NSData *ad = [json_string(key) dataUsingEncoding:NSUTF8StringEncoding]; CC_SHA256(ad.bytes, (CC_LONG)ad.length, md);
+    NSString *variant = [NSString stringWithFormat:@"%@-%@", shader, hex(md, 6)];
+    NSString *code_path = [totk_rt_dir() stringByAppendingFormat:@"/%@.code", variant];
+    // Graphics code drops the 0x30-byte NVN header (the translator wants SPH + instructions); compute keeps it, as in D2R's build.
+    size_t skip = stage == 5 ? 0 : 0x30;
+    if (![[NSData dataWithBytes:code + skip length:c1t - skip] writeToFile:code_path atomically:YES]) die("write shader code %s", code_path.UTF8String);
+    NSMutableDictionary *rq = [NSMutableDictionary dictionaryWithDictionary:@{@"variant": variant, @"stage": stage_name, @"code": code_path, @"c1": hex(code + c1o, c1t - c1o)}];
+    [rq addEntriesFromDictionary:answers];
+    if (local) rq[@"local"] = local;
+    if (stage == 5 && totk_rt_compute_shared_request(control)) rq[@"shared"] = @(totk_rt_compute_shared_request(control));   // compute_shared.h
+    rq[@"depth_minus_w"] = totk_depth_near_minus_w() ? @YES : @NO;   // nvnDeviceSetDepthMode: NEAR_IS_MINUS_W needs the GL -> Metal clip-z conversion in every vertex shader
+    if (no_translator()) {
+    // No translator on the phone (Python + .NET + SPIRV-Cross): the variant cache is translated on the Mac and copied over.
+    // A miss records the complete request (with the guest code bytes) under shader-requests/ for ios/tools/fill_shaders.py.
+    rq[@"code_hex"] = hex(code + skip, c1t - skip);
+    [NSFileManager.defaultManager createDirectoryAtPath:@"shader-requests" withIntermediateDirectories:YES attributes:nil error:nil];
+    /* A miss no longer stops the game: the caller skips the draws / dispatches that need this variant (draw-skip reason
+       "shader-missing"). The request is written once per variant; after fill_shaders.py pushed the translation, the next
+       start compiles it in the background (totk_rt_warm_filled) and moves the request to shader-requests/done/. */
+    static NSMutableSet<NSString *> *missed; if (!missed) missed = [NSMutableSet set];
+    if (![missed containsObject:variant]) {
+        [missed addObject:variant];
+        [[json_string(rq) dataUsingEncoding:NSUTF8StringEncoding] writeToFile:[NSString stringWithFormat:@"shader-requests/%@.json", variant] atomically:YES];
+        totk_contrib_add(shader, answers);   // not in the prepared seed, so not in the shared shader list yet
+        LOG("[shader-miss] %s %s 不在手机的翻译缓存里：跳过用到它的绘制，请求已存 shader-requests/（第 %lu 个；在 Mac 上 ios/tools/fill_shaders.py 补上后下次启动预热）",
+            stage_name.UTF8String, variant.UTF8String, (unsigned long)missed.count);
+    }
+    pthread_mutex_unlock(&g_rt_lock);
+    return nil;
+    }
+    BOOL existed = [NSFileManager.defaultManager fileExistsAtPath:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.metal", variant]];   // a re-translation of a broken variant is not a new one
+    service_start();
+    fprintf(g_svc_in, "%s\n", json_string(rq).UTF8String); fflush(g_svc_in);
+    char line[2048];
+    if (!fgets(line, sizeof line, g_svc_out)) die("shader service exited while translating %s", variant.UTF8String);
+    NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
+    if (![reply[@"ok"] boolValue]) {
+        LOG("[survey-shader] frame %llu translation FAILED %s %s after %.2f ms: %s",
+            (unsigned long long)dm_nvn_frame_count(), stage_name.UTF8String, variant.UTF8String,
+            (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1e6, [[reply[@"error"] description] UTF8String]);
+        die("shader %s (%s) translation failed: %s", variant.UTF8String, stage_name.UTF8String, [[reply[@"error"] description] UTF8String]);
+    }
+    NSData *jd = [NSData dataWithContentsOfFile:[totk_rt_dir() stringByAppendingFormat:@"/%@_b.json", variant]];
+    NSDictionary *refl = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
+    if (![refl isKindOfClass:[NSDictionary class]]) die("shader %s: reflection missing", variant.UTF8String);
+    [vs addObject:@{@"variant": variant, @"deps": refl[@"deps"] ?: @{}}];
+    [g_msl_checked addObject:variant];
+    [[json_string(vs) dataUsingEncoding:NSUTF8StringEncoding] writeToFile:index_path(shader) atomically:YES];
+    g_translated++;
+    if (!existed) { atomic_fetch_add(&g_new_variants, 1); atomic_store(&g_new_variant_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)); }   // discovered, translated, in the cache
+    if (!existed) totk_contrib_add(shader, refl[@"deps"] ?: @{});   // the seed would have had it if the shared list named it
+    if (getenv("TOTK_SURVEY_SHADER_LOG")) LOG("[survey-shader] frame %llu translated %s %s in %.2f ms%s",
+        (unsigned long long)dm_nvn_frame_count(), stage_name.UTF8String, variant.UTF8String,
+        (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1e6,
+        [refl[@"softfloat64"] boolValue] ? " (FP64 fallback)" : "");
+    if (g_translated <= 8 || g_translated % 100 == 0) LOG("[shader] translated %llu: %s %s", (unsigned long long)g_translated, stage_name.UTF8String, variant.UTF8String);
+    pthread_mutex_unlock(&g_rt_lock);
+    return variant;
+}
+
+void totk_rt_counts(uint64_t *fresh, int64_t *total, uint64_t *last_new_ns) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *dir = totk_rt_dir();
+        atomic_store(&g_new_at_count, atomic_load(&g_new_variants));
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{   // ~45,000 directory entries: not on the present thread
+            int64_t n = 0; DIR *d = opendir(dir.fileSystemRepresentation); struct dirent *e;
+            if (d) { while ((e = readdir(d))) { size_t l = strlen(e->d_name); if (l > 8 && !strcmp(e->d_name + l - 8, "_b.metal")) n++; } closedir(d); }
+            atomic_store(&g_cached_variants, n);
+        });
+    });
+    uint64_t f = atomic_load(&g_new_variants); int64_t t = atomic_load(&g_cached_variants);
+    if (fresh) *fresh = f;
+    if (total) *total = t < 0 ? -1 : t + (int64_t)(f - atomic_load(&g_new_at_count));
+    if (last_new_ns) *last_new_ns = atomic_load(&g_new_variant_ns);
+}
+#else
 #if defined(GAME_ACNH)
 /* Odyssey (2026-10-22): TOTK_SHADER_ASYNC=1 translates a variant that is not in the cache on background services instead
    of the submit thread, which otherwise stops presenting for ~0.3 s per new variant (a scene load needed 100+). Default on
@@ -1130,4 +1428,5 @@ void totk_rt_counts(uint64_t *fresh, int64_t *total, uint64_t *last_new_ns) {
     if (total) *total = t < 0 ? -1 : t + (int64_t)(f - atomic_load(&g_new_at_count));
     if (last_new_ns) *last_new_ns = atomic_load(&g_new_variant_ns);
 }
+#endif
 #endif

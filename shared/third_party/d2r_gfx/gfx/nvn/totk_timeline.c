@@ -57,6 +57,10 @@ static void tl_write(void) {
     uint64_t n = atomic_load(&g_n); if (n > TL_CAP) n = TL_CAP;
     fprintf(f, "# t_ns\tkind\ttid\tframe\ta\tb\n");
     static const char *names[] = {"?", "sub_in", "sub_out", "rep_begin", "rep_end", "commit", "gpu", "wait_in", "wait_out",
+#if defined(GAME_ALC)
+                                  "acq_in", "acq_out", "pres_in", "pres_out", "finish_in", "finish_out", "fence", "rs_join",
+                                  "pass_begin", "pass_end", "gw_in", "gw_out", "gwake", "cw_in", "cw_out", "wb_in", "wb_out", "wb_step"};
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
                                   "acq_in", "acq_out", "pres_in", "pres_out", "finish_in", "finish_out", "fence", "rs_join",
                                   "pass_begin", "pass_end", "margin"};
@@ -66,6 +70,7 @@ static void tl_write(void) {
                                   "pass_begin", "pass_end", "margin"};
 #else
                                   "acq_in", "acq_out", "pres_in", "pres_out", "finish_in", "finish_out", "fence", "rs_join"};
+#endif
 #endif
 #endif
     for (uint64_t i = 0; i < n; i++) {

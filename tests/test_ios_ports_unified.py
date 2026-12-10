@@ -3,10 +3,13 @@
 its GAME_<NAME> branches), one iOS front end (shared/runtime/frontend_ios.m), one installer. A port's games/<game>/ios holds
 its profile (tools/build_ipa.py) and its answers to the shell (Sources/ios_front.m), nothing else."""
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 PORTS = {'acnh': 'GAME_ACNH', 'odyssey': 'GAME_ODYSSEY', 'pla': 'GAME_PLA', 'mk8dx': 'GAME_MK8DX', 'aocx': 'GAME_AOCX'}
 SHARED_BUILD = ROOT / 'games/totk/ios/tools/build_port_ipa.py'
 
@@ -198,7 +201,7 @@ class PipelineArchive(unittest.TestCase):
         self.assertIn('if (!merged && ((k->a2c & PSO_VBORDER) || k->fsfn)) return nil;', hooks, 'a border variant is not archived (PAR_SCHEMA 5)')
         for game in PORTS:
             with self.subTest(game=game):
-                gfx = (ROOT / 'games' / game / NVN / 'nvn_mtl.m').read_text()
+                gfx = game_text(ROOT / 'games' / game / NVN / 'nvn_mtl.m')
                 self.assertIn('#include "totk_pipeline_archive_port.h"', gfx)
                 self.assertIn('#include "totk_pipeline_archive_port_fill.h"', gfx)
                 self.assertNotIn('#include "totk_pipeline_archive.h"', gfx, 'through the ports\' hooks only')
@@ -208,7 +211,7 @@ class PipelineArchive(unittest.TestCase):
     def test_warm_up_skips_the_libraries_with_an_archive(self):
         for game in PORTS:
             with self.subTest(game=game):
-                gfx = (ROOT / 'games' / game / NVN / 'nvn_mtl.m').read_text()
+                gfx = game_text(ROOT / 'games' / game / NVN / 'nvn_mtl.m')
                 start = gfx[gfx.index('static void warm_start(void) {'):]
                 self.assertLess(start.index('par_open_dir(g_dev);'), start.index('warm_plan(paths,files'))
                 self.assertIn('g_warm_pipelines_only = g_par_valid;', start)
@@ -504,7 +507,7 @@ class Mk8dxPort(unittest.TestCase):
     def test_phone_code_holds_no_host_address(self):
         # its game patches write nothing into the game's text (the iOS export embeds that text): no host address, no
         # Mac-only switch (PhoneCodeHoldsNoHostAddress)
-        patches = (MK8DX / 'runtime/game_patches.c').read_text()
+        patches = game_text(MK8DX / 'runtime/game_patches.c')
         body = patches[patches.index('void runtime_game_patches(Module *main_module) {'):]
         body = body[:body.index('\n}\n')]
         self.assertIn('(void)main_module;', body)

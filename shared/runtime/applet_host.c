@@ -4,8 +4,11 @@
 #include "runtime.h"
 #include <pthread.h>
 #include <stdio.h>
+#if defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 #include <stdlib.h>
+#endif
 #endif
 #include <string.h>
 
@@ -17,10 +20,45 @@ static uint32_t messages[32]; static unsigned head, tail;
 static uint64_t start_ns;
 __attribute__((constructor)) static void started(void) { start_ns = runtime_now_ns(); }
 
+#if defined(GAME_EOW)
+/* The notification message event (Echoes of Wisdom waits on it with a MultiWait; TotK and Bayonetta 3 only poll). The
+   host answers oe::Initialize itself, so the SDK never made the event; it is made on the first request, on that guest
+   thread, by the SDK's own CreateSystemEvent (hle_bind_system_event). As on the Switch it stays signalled while
+   messages are queued: a push signals it, the pop that empties the queue clears it. */
+void hle_signal_system_event(void *event);
+static _Alignas(16) uint8_t notification_event[0x100];
+static int notification_bound;
+static void notification_clear(void) {
+    static void (*clear)(void *);
+    if (!clear) { clear = runtime_symbol("_ZN2nn2os16ClearSystemEventEPNS0_15SystemEventTypeE"); if (!clear) runtime_fail("nn::os::ClearSystemEvent missing"); }
+    clear(notification_event);
+}
+static void *get_notification_event(void) {
+    pthread_mutex_lock(&lock);
+    if (!notification_bound) { hle_bind_system_event(notification_event, 0); notification_bound = 1; }
+    int pending = head != tail;
+    pthread_mutex_unlock(&lock);
+    if (pending) hle_signal_system_event(notification_event);
+    return notification_event;
+}
+
+#endif
 void runtime_oe_push_message(uint32_t message) {
     pthread_mutex_lock(&lock);
+#if defined(GAME_EOW)
     if (tail - head < 32) { messages[tail++ % 32] = message; pthread_cond_broadcast(&message_cv); }
+    int bound = notification_bound;
+#elif defined(GAME_XCX)
+    /* Focus notifications may flood this bounded queue. Keep one slot for the
+       single critical ExitRequest, so a protected close cannot be lost. */
+    if (tail - head < (message == 4 ? 32u : 31u)) { messages[tail++ % 32] = message; pthread_cond_broadcast(&message_cv); }
+#else
+    if (tail - head < 32) { messages[tail++ % 32] = message; pthread_cond_broadcast(&message_cv); }
+#endif
     pthread_mutex_unlock(&lock);
+#if defined(GAME_EOW)
+    if (bound) hle_signal_system_event(notification_event);
+#endif
 }
 static void get_balance(float *l, float *r) { pthread_mutex_lock(&lock); if (l) *l = balance[0]; if (r) *r = balance[1]; pthread_mutex_unlock(&lock); }
 static void set_balance(float l, float r) {
@@ -28,6 +66,19 @@ static void set_balance(float l, float r) {
     pthread_mutex_lock(&lock); balance[0] = l; balance[1] = r; pthread_mutex_unlock(&lock);
 }
 static int64_t total_active_time(void) { return (int64_t)(runtime_now_ns() - start_ns); }   /* TimeSpan in ns */
+#if defined(GAME_DREAD) || defined(GAME_XCX)
+/* The host never sleeps the console; the extended inactivity window has no further effect. */
+static void inactivity_extended(unsigned char on) { (void)on; }
+#elif defined(GAME_EOW)
+/* The host never sleeps the console; the extended inactivity window has no further effect, but reads back as set. */
+static unsigned char inactivity_extended_on;
+static void inactivity_extended(unsigned char on) { inactivity_extended_on = on; }
+static unsigned char is_inactivity_extended(void) { return inactivity_extended_on; }
+static int inactivity_extension_mode(void) { return 0; }   /* UserInactivityDetectionTimeExtensionMode: none */
+/* The exit-request section (Echoes of Wisdom): on the Switch it defers the system's exit request while the game saves.
+   The host has no system exit request; closing the window goes through the game's own save path (frontend.m). */
+static void exit_request_section(void) {}
+#else
 #if defined(GAME_ACNH)
 /* Preserve the SDK's read-after-write state. macOS display sleep is managed by
  * the native window, rather than a Horizon applet service. */
@@ -46,8 +97,14 @@ static unsigned char free_communication_available(void) { return 1; }
 /* The host never sleeps the console; the extended inactivity window has no further effect. */
 static void inactivity_extended(unsigned char on) { (void)on; }
 #endif
+#endif
 /* No system startup logo is drawn on the host, so there is nothing to dismiss. */
 static void finish_startup_logo(void) { fprintf(stderr, "[totk] game finished startup logo\n"); }
+#if defined(GAME_DREAD)
+/* The host never sends an exit request (closing the window ends the process), so a section that holds exit requests
+   back changes nothing (Metroid Dread enters one at start). */
+static void exit_request_section(void) {}
+#endif
 /* The single native executable was launched directly; it has no predecessor
  * in an applet ExecuteProgram chain. -1 keeps the game's normal user-open path. */
 static int previous_program_index(void) { return -1; }
@@ -58,13 +115,27 @@ static unsigned char try_pop_launch_parameter(uint64_t *size,void *buffer,uint64
     (void)buffer;(void)capacity;if(size)*size=0;return 0;
 }
 static unsigned char try_pop(uint32_t *out) {
+#if defined(GAME_EOW)
+    pthread_mutex_lock(&lock); int ok = head != tail; if (ok && out) *out = messages[head++ % 32];
+    if (head == tail && notification_bound) notification_clear();   /* under the lock: a later push signals after it */
+    pthread_mutex_unlock(&lock);
+    return (unsigned char)ok;
+#else
     pthread_mutex_lock(&lock); int ok = head != tail; if (ok && out) *out = messages[head++ % 32]; pthread_mutex_unlock(&lock); return (unsigned char)ok;
+#endif
 }
 int runtime_core_away(void); void runtime_core_back(int *away);
 static uint32_t pop(void) {
     __attribute__((cleanup(runtime_core_back))) int away = runtime_core_away();   /* blocks like a Horizon wait */
     pthread_mutex_lock(&lock); while (head == tail) pthread_cond_wait(&message_cv, &lock);
+#if defined(GAME_EOW)
+    uint32_t m = messages[head++ % 32];
+    if (head == tail && notification_bound) notification_clear();
+    pthread_mutex_unlock(&lock);
+    return m;
+#else
     uint32_t m = messages[head++ % 32]; pthread_mutex_unlock(&lock); return m;
+#endif
 }
 
 /* ---------- nn::prepo: play reports are not transmitted (no Nintendo servers) ---------- */
@@ -90,6 +161,8 @@ static void show_error(uint32_t result) {
     fprintf(stderr, "[totk] game error dialog: %04u-%04u (result %#x)\n", 2000 + (result & 0x1ff), (result >> 9) & 0x1fff, result);
 }
 
+#if defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 static void exit_section(void) {}
 static void enable_recording(void) {}
@@ -270,8 +343,13 @@ static void restart_program(const void *argument, uint64_t size) { (void)argumen
 #endif
 #endif
 #endif
+#endif
 void *runtime_applet_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
+#if defined(GAME_XCX)
+        {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", runtime_exit_section_enter},
+        {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", runtime_exit_section_leave},
+#endif
         {"_ZN2nn6applet23GetPreviousProgramIndexEv", previous_program_index},
         {"_ZN2nn6applet23GetAppletResourceUserIdEv", applet_resource_user_id},
         {"_ZN2nn2am23GetAppletResourceUserIdEv", applet_resource_user_id},
@@ -279,12 +357,29 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_", get_balance}, {"_ZN2nn2oe24SetExpectedVolumeBalanceEff", set_balance},
         {"_ZN2nn2oe25GetProgramTotalActiveTimeEv", total_active_time}, {"_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", inactivity_extended},
         {"_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", inactivity_extended},
+#if defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
         {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", inactivity_extended_get},
         {"_ZN2nn4pctl28IsFreeCommunicationAvailableEv", free_communication_available},
 #endif
+#endif
         {"_ZN2nn2oe17FinishStartupLogoEv", finish_startup_logo}, {"_ZN2nn2oe25TryPopNotificationMessageEPj", try_pop},
+#if defined(GAME_XCX)
+        {"_ZN2nn2oe17GetPseudoDeviceIdEPNS_4util4UuidE", runtime_pseudo_device_id},
+#endif
         {"_ZN2nn2oe22PopNotificationMessageEv", pop},
+#if defined(GAME_DREAD)
+        {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", exit_request_section},
+        {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", exit_request_section},
+#elif defined(GAME_EOW)
+        {"_ZN2nn2oe27GetNotificationMessageEventEv", get_notification_event},
+        {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", exit_request_section},
+        {"_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", exit_request_section},
+        {"_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv", is_inactivity_extended},
+        {"_ZN2nn2oe43GetUserInactivityDetectionTimeExtensionModeEv", inactivity_extension_mode},
+#elif defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
@@ -304,6 +399,7 @@ void *runtime_applet_override(const char *name) {
 #endif
 #endif
 #endif
+#endif
         {"_ZN2nn5prepo10PlayReport4SaveEv", report_save}, {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", report_save_uid},
         {"_ZN2nn5prepo28RequestImmediateTransmissionEv", immediate_transmission},
         {"_ZN2nn5prepo27AddInternetConnectionStatusEPNS0_10PlayReportEPKcS4_S4_", connection_status},
@@ -318,7 +414,24 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", nfp_no_device}, {"_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", nfp_no_device},
+#if defined(GAME_DREAD)
+        /* Metroid Dread: the rest of its nfp calls (data, amiibo settings applets) also need a device. */
+        {"_ZN2nn3nfp13GetCommonInfoEPNS0_10CommonInfoERKNS0_12DeviceHandleE", nfp_no_device},
+        {"_ZN2nn3nfp13StartRestorerEPNS0_12DeviceHandleERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", nfp_no_device},
+        {"_ZN2nn3nfp15GetRegisterInfoEPNS0_12RegisterInfoERKNS0_12DeviceHandleE", nfp_no_device},
+        {"_ZN2nn3nfp18GetApplicationAreaEPvPmRKNS0_12DeviceHandleEm", nfp_no_device},
+        {"_ZN2nn3nfp18SetApplicationAreaERKNS0_12DeviceHandleEPKvm", nfp_no_device},
+        {"_ZN2nn3nfp19OpenApplicationAreaERKNS0_12DeviceHandleEj", nfp_no_device},
+        {"_ZN2nn3nfp19StartGameDataEraserEPNS0_12DeviceHandleERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", nfp_no_device},
+        {"_ZN2nn3nfp21CreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", nfp_no_device},
+        {"_ZN2nn3nfp29StartNicknameAndOwnerSettingsEPNS0_12DeviceHandleEPbPNS0_12RegisterInfoERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", nfp_no_device},
+        {"_ZN2nn3nfp5FlushERKNS0_12DeviceHandleE", nfp_no_device},
+        {"_ZN2nn3nfp7RestoreERKNS0_12DeviceHandleE", nfp_no_device},
+        {"_ZN2nn3nfp7UnmountERKNS0_12DeviceHandleE", nfp_no_device},
+#endif
         {"_ZN2nn3err9ShowErrorENS_6ResultE", show_error},
+#if defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
         {"_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", show_offline_html_page},
         {"_ZN2nn2oe31EnterExitRequestHandlingSectionEv", exit_section},
@@ -347,6 +460,7 @@ void *runtime_applet_override(const char *name) {
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
         {"_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", show_offline_html_page},
+#endif
 #endif
 #endif
 #endif

@@ -34,10 +34,14 @@ enum { BUSY_WAIT_MS = 2000 };
 // 跟踪区间 = 各内存池（MemoryPoolInitialize 登记）。池销毁后复用 live=0 的槽，信号处理里无锁扫描。
 // Tracked ranges = the memory pools (registered by MemoryPoolInitialize). After a pool is destroyed its live=0 slot is reused; the signal handler scans without locks.
 #define MAX_RANGE 16384 // 原为 256：内存池多于它时超出的池不跟踪，里面的贴图每次取用都当成脏的重传（暗黑实测峰值见内存读数行的「内存池」；塞尔达约 300 个，踩过）。扫描只到已用的槽数，容量大不增加开销 | was 256: with more memory pools than that the excess pools are untracked and their textures are treated as dirty and re-uploaded on every use (for Diablo's measured peak see "memory pools" in the memory readout line; Zelda has about 300 and hit this). The scan only covers slots in use, so a larger capacity costs nothing. TOTK (2026-10-17): 4096 was full in the user's own games and most long test games (about 3,900 live pools in the world, more when moving between regions); now 16384
+#if defined(GAME_EOW)
+typedef struct { uintptr_t base, end; _Atomic uint8_t *state; _Atomic uint64_t *gen; size_t cap; _Atomic int live; _Atomic uint64_t latest; } range_t;   // latest (TOTK): highest page generation in the range
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 typedef struct { uintptr_t base, end, pool; _Atomic uint8_t *state; _Atomic uint64_t *gen; size_t cap; _Atomic int live; _Atomic uint64_t latest; } range_t;   // latest (TOTK): highest page generation in the range
 #else
 typedef struct { uintptr_t base, end; _Atomic uint8_t *state; _Atomic uint64_t *gen; size_t cap; _Atomic int live; _Atomic uint64_t latest; } range_t;   // latest (TOTK): highest page generation in the range
+#endif
 #endif
 static range_t g_r[MAX_RANGE];
 static _Atomic int g_nr;
@@ -109,16 +113,37 @@ static void unprotect_page(range_t *r, uintptr_t p) {   // 调用方已把状态
     atomic_fetch_add(&g_now, 1);
     atomic_store(&r->state[p], PG_NONE);
 }
+#if defined(GAME_EOW)
+/* EoW: ranges of destroyed pools (a ring, written under g_slot_mu). A protect that raced the destruction (it found the range
+   live, the destruction unprotected the pages, then the protect landed) leaves read-only pages nobody tracks; the game's
+   next write there (in EoW: the host's nvnBufferFinalize on an object in reused pool memory, entering the first cave) was
+   reported as a crash. A write fault in such a range just makes the page writable again. */
+#define NDEAD 1024
+static struct { _Atomic uintptr_t base, end; } g_dead[NDEAD]; static _Atomic unsigned g_dead_n; static _Atomic uint64_t g_dead_fix;
+static int dead_fix(uintptr_t a) {
+    for (unsigned i = 0; i < NDEAD; i++) if (a >= atomic_load(&g_dead[i].base) && a < atomic_load(&g_dead[i].end)) {
+        mp(a & ~(g_pg - 1), g_pg, PROT_READ | PROT_WRITE); atomic_fetch_add(&g_dead_fix, 1); return 1; }
+    return 0;
+}
+uint64_t nvn_dirty_dead_fixes(void) { return atomic_load(&g_dead_fix); }
+#endif
 static int on_fault(void *addr, int is_write, void *uc) {
     (void)uc;
     range_t *r = is_write ? find((uintptr_t)addr) : NULL;
+#if defined(GAME_EOW)
+    if (!r) return is_write && dead_fix((uintptr_t)addr);
+#else
     if (!r) return 0;
+#endif
     uintptr_t p = ((uintptr_t)addr - r->base) >> g_shift;
     uint8_t st = PG_PROT;
     if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { unprotect_page(r, p); atomic_fetch_add(&g_faults, 1);
         if (g_drec_on && uc) { _STRUCT_MCONTEXT64 *mc = ((ucontext_t *)uc)->uc_mcontext; drec_add(r->base + (p << g_shift), mc->__ss.__pc, mc->__ss.__lr, 0); }
         return 1; }
     if (st == PG_BUSY) return busy_wait(r, p);   // 别的线程正在改这页的保护：等它改完重执行（改成了只读就再缺页一次、走上面那一支） | Another thread is changing this page's protection: wait for it to finish and re-execute (if it became read-only, it faults once more and takes the branch above)
+#if defined(GAME_EOW)
+    if (!atomic_load(&r->gen[p]) && dead_fix((uintptr_t)addr)) return 1;   // EoW: a new pool over stale protected pages of a destroyed one
+#endif
     return atomic_load(&r->gen[p]) != 0;   // 刚被别的线程解掉（本次缺页发生在解之前）：重执行；从未保护过的页不是我们的 | Just unprotected by another thread (this fault happened before the unprotect): re-execute; pages that were never protected are not ours
 }
 static void prep_write(void *addr, size_t len) {
@@ -167,13 +192,19 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     pthread_mutex_lock(&g_slot_mu);
     int n = atomic_load(&g_nr);
     int slot = -1;
+#if defined(GAME_EOW)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     uintptr_t nb = (uintptr_t)mem & ~(g_pg - 1), ne = ((uintptr_t)mem + size + g_pg - 1) & ~(g_pg - 1);
+#endif
 #endif
     {   /* TOTK: a pool created over memory that another live pool already covers must not get a second tracking range: find() returns
            the first live range for an address, so a fault on a page protected under the older range would be looked up in the newer one
            (state NONE, generation 0) and reported as a crash. Inside an existing range the pages are tracked already; any other overlap
            leaves the new pool untracked (its textures are treated as always dirty, which is safe). */
+#if defined(GAME_EOW)
+        uintptr_t nb = (uintptr_t)mem & ~(g_pg - 1), ne = ((uintptr_t)mem + size + g_pg - 1) & ~(g_pg - 1);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         /* Kirby: Switch pools are 4 KiB aligned and packed back to back, so a pool often shares its first or last 16 KiB host
            page with the pool beside it. That one shared page stays with the older range and the rest of the new pool is
@@ -190,6 +221,7 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
         }
 #else
         uintptr_t nb = (uintptr_t)mem & ~(g_pg - 1), ne = ((uintptr_t)mem + size + g_pg - 1) & ~(g_pg - 1);
+#endif
 #endif
         for (int i = 0; i < n; i++) {
             if (!atomic_load_explicit(&g_r[i].live, memory_order_acquire) || ne <= g_r[i].base || nb >= g_r[i].end) continue;
@@ -211,11 +243,15 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     }
     { int lv = atomic_fetch_add(&g_live, 1) + 1, pk = atomic_load(&g_live_peak); while (lv > pk && !atomic_compare_exchange_weak(&g_live_peak, &pk, lv)) {} }
     range_t *r = &g_r[slot];
+#if defined(GAME_EOW)
+    uintptr_t base = (uintptr_t)mem & ~(g_pg - 1), end = ((uintptr_t)mem + size + g_pg - 1) & ~(g_pg - 1);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     if (nb >= ne) { pthread_mutex_unlock(&g_slot_mu); return; }   /* Kirby: nothing left after the shared pages */
     uintptr_t base = nb, end = ne;
 #else
     uintptr_t base = (uintptr_t)mem & ~(g_pg - 1), end = ((uintptr_t)mem + size + g_pg - 1) & ~(g_pg - 1);
+#endif
 #endif
     size_t np = (end - base) >> g_shift;
     _Atomic uint8_t *state = r->state;
@@ -229,10 +265,14 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     } else {
         memset((void *)state, 0, np); memset((void *)gen, 0, np * sizeof *gen);
     }
+#if defined(GAME_EOW)
+    r->base = base; r->end = end; r->state = state; r->gen = gen; atomic_store(&r->latest, 0);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     r->base = base; r->end = end; r->pool = (uintptr_t)mem; r->state = state; r->gen = gen; atomic_store(&r->latest, 0);
 #else
     r->base = base; r->end = end; r->state = state; r->gen = gen; atomic_store(&r->latest, 0);
+#endif
 #endif
     if (slot == n) atomic_store(&g_nr, n + 1);
     atomic_store_explicit(&r->live, 1, memory_order_release);
@@ -242,6 +282,16 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
 // Pool destruction: first restore still-protected pages to writable (the pool memory may be reused for something else once returned to the game), then mark invalid
 void nvn_dirty_remove_range(const void *mem) {
     pthread_mutex_lock(&g_slot_mu);
+#if defined(GAME_EOW)
+    range_t *r = find((uintptr_t)mem);
+    /* EoW: a pool inside another pool's range is tracked by that range (nvn_dirty_add_range); destroying the inner pool
+       must not end tracking of the outer one. */
+    if (r && r->base != ((uintptr_t)mem & ~(g_pg - 1))) r = NULL;
+    if (r) { prep_write((void *)r->base, r->end - r->base);
+        unsigned d = atomic_fetch_add(&g_dead_n, 1) % NDEAD; atomic_store(&g_dead[d].end, 0); atomic_store(&g_dead[d].base, r->base); atomic_store(&g_dead[d].end, r->end);
+        atomic_store_explicit(&r->live, 0, memory_order_seq_cst); atomic_fetch_sub(&g_live, 1);
+        mp(r->base, r->end - r->base, PROT_READ | PROT_WRITE); }   // EoW: pages a racing protect set read-only after prep_write
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     /* Kirby: by the pool it was added for, not by address: a trimmed pool starts on a page its neighbour tracks. */
     range_t *r = NULL;
@@ -250,6 +300,7 @@ void nvn_dirty_remove_range(const void *mem) {
     range_t *r = find((uintptr_t)mem);
 #endif
     if (r) { prep_write((void *)r->base, r->end - r->base); atomic_store_explicit(&r->live, 0, memory_order_release); atomic_fetch_sub(&g_live, 1); }
+#endif
     pthread_mutex_unlock(&g_slot_mu);
 }
 int nvn_dirty_tracked(const void *addr, size_t len) {
@@ -273,7 +324,12 @@ void nvn_dirty_protect(const void *addr, size_t len) {
         uint8_t st = PG_NONE;
         int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
         if (took && !open) { run = i; open = 1; }
+#if defined(GAME_EOW)
+        if (!took && open) { mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ); for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], PG_PROT); open = 0;
+            if (!atomic_load_explicit(&r->live, memory_order_seq_cst)) { mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ | PROT_WRITE); return; } }   // EoW: the pool was destroyed meanwhile
+#else
         if (!took && open) { mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ); for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], PG_PROT); open = 0; }
+#endif
         if (!took && st == PG_BUSY && busy_wait(r, i)) i--;   // this page again
     }
 }

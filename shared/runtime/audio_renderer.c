@@ -56,19 +56,32 @@ static void voice_reset(ServerVoice *v) {
     v->index = 0; v->offset = 0; v->fraction = 0; v->played = 0; v->consumed = 0; v->loops_done = 0;
     memset(&v->adpcm, 0, sizeof v->adpcm); v->adpcm.buffer = -1;
     memset(v->biquad_state, 0, sizeof v->biquad_state);
+#if defined(GAME_DREAD)
+#elif defined(GAME_EOW)
+    v->ramp_valid = 0;   /* the next start mixes at its own volume; a decaying tail (v->tail) is left to finish */
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     v->ramp_ready = 0; v->was_started = 0; memset(v->last, 0, sizeof v->last);   /* a new voice starts at its volume, with no depop */
+#endif
 #endif
 }
 static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
     need(in->id < (uint32_t)r->param.voice_count, "voice id out of range");
     ServerVoice *v = &r->voices[in->id];
+#if defined(GAME_DREAD)
+#elif defined(GAME_EOW)
+    if (in->is_new) memset(v->tail, 0, sizeof v->tail);   /* a re-acquired voice: the old sound's depop has long decayed (~7 ms) */
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     int tail = (in->is_new || !in->in_use) && audio_mixer_voice_release(r, v);   /* v->in still holds the old mix: a voice stopped in this request fades out instead of being cut */
 #endif
+#endif
     if (in->is_new || !in->in_use) voice_reset(v);
+#if defined(GAME_DREAD) || defined(GAME_EOW)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     if (tail) v->fade_in = 1;   /* until the next frame, a new voice in this slot ramps up over the old tail, so the two do not add to a step (kept through later resets) */
+#endif
 #endif
     for (int i = 0; i < 2; i++) if (!in->biquads[i].enable)
         memset(v->biquad_state[i], 0, sizeof v->biquad_state[i]);
@@ -98,10 +111,16 @@ static void skip_empty(AudioRenderer *r, ServerVoice *v) {
         if (b->loop && b->loop_count < 0) break;   /* an endless empty loop starves the voice, as on the DSP */
         v->valid[v->index] = 0; v->consumed++; v->offset = 0; v->loops_done = 0; v->index = (v->index + 1) & 3;
         if (r) r->empty_played++;
+#if defined(GAME_DREAD)
+        if (b->end_of_stream) { v->played = 0; if (!AUDIO_EOS_PLAYS_ON) break; }
+#elif defined(GAME_EOW)
+        if (b->end_of_stream) v->played = 0;
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
         if (b->end_of_stream) v->played = 0;   /* the DSP only restarts the played count and goes on with the next buffer */
 #else
         if (b->end_of_stream) { v->played = 0; break; }
+#endif
 #endif
     }
 }
@@ -238,6 +257,9 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     o.revision = REV(revision_number(h.revision) >= 1 ? revision_number(h.revision) : 1);
     o.memory_pools = npools * sizeof(AudrenPoolOut); o.voices = (uint32_t)vc * sizeof(AudrenVoiceOut);
     o.effects = (uint32_t)ec * eo; o.sinks = (uint32_t)sc * sizeof(AudrenSinkOut);
+#if defined(GAME_DREAD) || defined(GAME_EOW)
+    o.performance = 0x10; o.behavior = BEHAVIOR_OUT; o.render_info = RENDER_INFO_OUT;
+#else
 #if defined(GAME_MK8DX)
     /* The render info (the elapsed frame count) is answered from REV5 on (Eglantine/yuzu
        BehaviorInfo::IsElapsedFrameCountSupported): SDK 4.4's REV4 (Mario Kart 8 Deluxe) gives no room for it. */
@@ -245,6 +267,7 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     o.performance = 0x10; o.behavior = BEHAVIOR_OUT; o.render_info = render_info ? RENDER_INFO_OUT : 0;
 #else
     o.performance = 0x10; o.behavior = BEHAVIOR_OUT; o.render_info = RENDER_INFO_OUT;
+#endif
 #endif
     o.total = (uint32_t)sizeof o + o.memory_pools + o.voices + o.effects + o.sinks + o.performance + o.behavior + o.render_info;
     if (o.total > out_size) { fprintf(stderr, "[totk-audio] output needs %u bytes, client gave %llu (effect out %u)\n", o.total, (unsigned long long)out_size, eo); runtime_fail("audio renderer output size"); }
@@ -264,10 +287,14 @@ static void request_update(AudioRenderer *r, const uint8_t *input, uint64_t in_s
     for (int i = 0; i < sc; i++) { AudrenSinkOut so={0};if(r->sinks[i].type==SINK_CIRCULAR)so.last_written_offset=audio_mixer_sink_written(r,i);memcpy(w,&so,sizeof so);w += sizeof so; }
     w += 0x10;                                            /* performance: nothing written */
     w += BEHAVIOR_OUT;                                    /* behavior: no errors */
+#if defined(GAME_DREAD) || defined(GAME_EOW)
+    memcpy(w, &r->elapsed_frames, 8);
+#else
 #if defined(GAME_MK8DX)
     if (render_info) memcpy(w, &r->elapsed_frames, 8);
 #else
     memcpy(w, &r->elapsed_frames, 8);
+#endif
 #endif
     pthread_mutex_unlock(&r->lock);
 }
@@ -285,6 +312,14 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v, double out_seconds) 
         if (v->offset < length) break;
         if (b->loop && (b->loop_count < 0 || v->loops_done < b->loop_count)) { v->loops_done++; v->offset = b->loop_start > b->start && b->loop_start < b->end ? (uint64_t)(b->loop_start - b->start) : 0; continue; }
         v->valid[v->index] = 0; v->consumed++; v->offset = 0; v->loops_done = 0; v->index = (v->index + 1) & 3;
+#if defined(GAME_DREAD)
+        if (b->end_of_stream) { v->played = 0; if (!AUDIO_EOS_PLAYS_ON) break; }
+#elif defined(GAME_EOW)
+        /* End of stream resets the played count and the frame goes on into the next queued buffer, as on the DSP.
+           Echoes of Wisdom marks every 14336-sample block of its streamed music this way; stopping there left up to a
+           frame of silence at each block: a click every 0.3 s in all music. */
+        if (b->end_of_stream) v->played = 0;
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
         /* End of stream restarts the played count and the frame goes on with the next queued buffer (yuzu
            DecodeFromWaveBuffers / Ryujinx DataSourceHelper). Stopping the frame there cut Super Mario Odyssey's
@@ -292,6 +327,7 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v, double out_seconds) 
         if (b->end_of_stream) v->played = 0;
 #else
         if (b->end_of_stream) { v->played = 0; break; }
+#endif
 #endif
         skip_empty(r, v);
     }
@@ -435,6 +471,37 @@ static int probe_rev15(void){
     free(input);audio_mixer_close(r);free(r->voices);free(r->pools);free(r->mixes);free(r->sinks);free(r->effects);free(r->channels);free(r);
     return checked;
 }
+#if defined(GAME_DREAD)
+/* The mixed output of a voice whose end-of-stream buffer ends inside a frame with another queued (Metroid Dread's streamed
+   music and movie audio: every buffer is end of stream). The second buffer's samples must reach the mix in the same
+   frame: 100 samples at +0.5, then -0.25 from sample 100 on. Stopping the voice for the rest of the frame left 0 there,
+   a gap of up to 5 ms every 325 ms in the game (the tick). This checks the mixer's walk; section 8 below checks the
+   renderer's cursor. */
+static int probe_eos_mix(void) {
+    AudrenParameter p = {48000, 240, 2, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, REV(11)};
+    AudioRenderer *r = renderer_new(&p); audio_mixer_open(r);
+    r->mixes[0] = (AudrenMixIn){.volume = 1, .sample_rate = 48000, .buffer_count = 2, .in_use = 1, .mix_id = 0, .dest_mix_id = 0x7fffffff, .dest_splitter_id = 0xffffffffu};
+    r->sinks[0] = (AudrenSinkIn){.type = SINK_DEVICE, .in_use = 1, .input_count = 2, .inputs = {0, 1}};
+    static int16_t a[100], b[480]; for (int k = 0; k < 100; k++) a[k] = 16384; for (int k = 0; k < 480; k++) b[k] = -8192;
+    AudrenVoiceIn v = {.id = 0, .is_new = 1, .in_use = 1, .play_state = PLAY_STARTED, .sample_format = FMT_PCM16, .sample_rate = 48000, .channel_count = 1,
+                       .pitch = 1, .volume = 1, .mix_id = 0, .splitter_id = 0xffffffffu, .channel_ids = {0}};
+    v.wave_buffers[0] = (AudrenWaveBuffer){.address = (uint64_t)(uintptr_t)a, .size = sizeof a, .end = 100, .end_of_stream = 1};
+    v.wave_buffers[1] = (AudrenWaveBuffer){.address = (uint64_t)(uintptr_t)b, .size = sizeof b, .end = 480, .end_of_stream = 1};
+    v.wave_buffers[2] = (AudrenWaveBuffer){.sent = 1}; v.wave_buffers[3] = (AudrenWaveBuffer){.sent = 1};
+    r->channels[0].mix[0] = r->channels[0].mix[1] = 1; update_voice(r, &v);
+    const double frame = 240.0 / 48000; float lr[480]; int checked = 0;
+    audio_voices_prepare(r); audio_mixer_render(r, frame); advance_voice(r, &r->voices[0], frame); audio_mixer_read(r, lr, 240);
+    for (int k = 0; k < 240; k++) {
+        float want = k < 100 ? 0.5f : -0.25f;
+        if (!near(lr[2 * k], want)) { fprintf(stderr, "eos mix: output %d is %f, want %f\n", k, lr[2 * k], want); runtime_fail("audio probe: the next queued buffer after an end-of-stream one is not mixed in the same frame"); }
+        checked++;
+    }
+    audio_mixer_close(r); free(r->voices); free(r->pools); free(r->mixes); free(r->sinks); free(r->effects); free(r->channels); free(r);
+    return checked;
+}
+#elif defined(GAME_EOW)
+extern int g_audio_probe_flat;   /* audio_mixer.c */
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 /* Volume ramps and depop (audio_mixer.c voice_ramp_mix): a loud constant voice whose volume drops from 1 to 0.25 between
    two frames, then stops. Neither may step the output: each sample stays within the ramp's per-sample change of the one
@@ -508,15 +575,24 @@ static int probe_ramp_edge(int kind) {
     return checked + 1;
 }
 #endif
+#endif
 void runtime_audio_probe(void) {
+#if defined(GAME_EOW)
+    g_audio_probe_flat = 1;   /* the checks below compare decode / resample / mix values: no volume ramps or depop tails */
+#endif
     setenv("TOTK_AUDIO_OFF", "1", 1);
     const int neg = getenv("TOTK_PROBE_NEGATIVE") != NULL;
     AudrenParameter p = {48000, 240, 8, 1, 4, 1, 2, 0, 0, 0, 0, 0, 1, 2, 0, REV(11)};
     AudioRenderer *r = renderer_new(&p); audio_mixer_open(r);
     int checked = probe_rev15();
+#if defined(GAME_DREAD)
+    checked += probe_eos_mix();
+#elif defined(GAME_EOW)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     checked += probe_ramp();
     for (int kind = EDGE_RELEASE; kind <= EDGE_REUSE_TWICE; kind++) checked += probe_ramp_edge(kind);
+#endif
 #endif
     /* final mix 0: buffers 0-1; submix 1: buffers 2-3 -> mix 0 with a swap matrix at volume 0.5 */
     r->mixes[0] = (AudrenMixIn){.volume = 1, .sample_rate = 48000, .buffer_count = 2, .in_use = 1, .mix_id = 0, .dest_mix_id = 0x7fffffff, .dest_splitter_id = 0xffffffffu};
@@ -718,6 +794,28 @@ void runtime_audio_probe(void) {
         }
         checked += 3;
         x.flush_wave_buffer_count = 0; x.in_use = 0; update_voice(r, &x);
+#if defined(GAME_DREAD)
+        /* 8. EOS with another buffer queued: the voice plays on within this frame (AUDIO_EOS_PLAYS_ON,
+           Metroid Dread's streamed music and movie audio). Check both paths, including the played-sample count returned to the game's audio client. */
+        x.in_use = 1; x.is_new = 1; x.wave_buffer_index = 0;
+        x.wave_buffers[0] = (AudrenWaveBuffer){.address = (uint64_t)(uintptr_t)a7, .size = sizeof a7, .end = 100, .end_of_stream = 1};
+        x.wave_buffers[1] = (AudrenWaveBuffer){.address = (uint64_t)(uintptr_t)b7, .size = sizeof b7, .end = 480, .end_of_stream = 1};
+        x.wave_buffers[2] = (AudrenWaveBuffer){.sent = 1}; x.wave_buffers[3] = (AudrenWaveBuffer){.sent = 1};
+        update_voice(r, &x); audio_voices_prepare(r); audio_mixer_render(r, frame); advance_voice(r, sv7, frame);
+        unsigned eos_offset = AUDIO_EOS_PLAYS_ON ? 140 : 0;
+        if (sv7->consumed != 1 || sv7->index != 1 || sv7->offset != eos_offset || sv7->played != eos_offset) {
+            fprintf(stderr, "end of stream: consumed %u index %u offset %llu played %llu, want 1 1 %u %u\n", sv7->consumed, sv7->index, (unsigned long long)sv7->offset, (unsigned long long)sv7->played, eos_offset, eos_offset);
+            runtime_fail("audio probe: end-of-stream frame boundary");
+        }
+        checked += 4;
+        x.is_new = 0; x.wave_buffers[0].sent = x.wave_buffers[1].sent = 1; update_voice(r, &x);
+        audio_voices_prepare(r); audio_mixer_render(r, frame); advance_voice(r, sv7, frame);
+        if (sv7->consumed != 1 || sv7->index != 1 || sv7->offset != eos_offset + 240 || sv7->played != eos_offset + 240)
+            runtime_fail("audio probe: voice did not resume after an end-of-stream boundary");
+        checked += 4;
+        x.in_use = 0; update_voice(r, &x);
+#elif defined(GAME_EOW)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
         /* 8. End of stream with another buffer queued: the voice goes on into it within the same frame, with the played
            count restarted (Super Mario Odyssey's music marks every stream buffer as an end; stopping the frame there
@@ -738,6 +836,7 @@ void runtime_audio_probe(void) {
             runtime_fail("audio probe: voice did not go on after an end-of-stream boundary");
         checked += 4;
         x.in_use = 0; update_voice(r, &x);
+#endif
 #endif
     }
     printf("{\"status\":\"pass\",\"probe\":\"probe-audio\",\"checked\":%d,\"scope\":\"REV15 wire parsing, native float voice/splitter biquads and consecutive request state; PCM16 channel mix, pitch interpolation, DSP-ADPCM decode, splitter to submix to final mix, device sink, stereo cascaded biquads, ordered submix reverb, auxiliary ring exchange, output limiter, bypass, frame continuity and reset\"}\n", checked);

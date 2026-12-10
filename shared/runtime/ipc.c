@@ -97,6 +97,19 @@ _Noreturn void ipc_unimplemented(const IpcSession *s, const IpcRequest *rq) {
 static uint64_t static_addr(const uint32_t *d) { return d[1] | ((uint64_t)((d[0] >> 12) & 0xf) << 32) | ((uint64_t)((d[0] >> 6) & 0x3f) << 36); }
 static uint64_t buffer_addr(const uint32_t *d) { return d[1] | ((uint64_t)((d[2] >> 28) & 0xf) << 32) | ((uint64_t)((d[2] >> 2) & 0x3fffff) << 36); }
 static uint64_t buffer_size(const uint32_t *d) { return d[0] | ((uint64_t)((d[2] >> 24) & 0xf) << 32); }
+#if defined(GAME_XCX)
+
+/* Public libnx HIPC layout: static addresses have 42 bits, mapped buffers 58.
+   Verify the exact decoders used by parse() with addresses from our real VA. */
+void runtime_ipc_address_probe(uint64_t a){
+ if(a>>42)runtime_fail("IPC probe address exceeds narrowest HIPC descriptor");
+ uint32_t x[]={((uint32_t)(a>>36)&0x3f)<<6|((uint32_t)(a>>32)&15)<<12,(uint32_t)a};
+ uint32_t b[]={0x1234,(uint32_t)a,((uint32_t)(a>>32)&15)<<28|((uint32_t)(a>>36)&0x3fffff)<<2};
+ uint32_t c[]={ (uint32_t)a,(uint32_t)(a>>32)&0xffff };
+ if(static_addr(x)!=a||buffer_addr(b)!=a||buffer_size(b)!=0x1234||
+    (c[0]|((uint64_t)(c[1]&0xffff)<<32))!=a)runtime_fail("HIPC address roundtrip");
+}
+#endif
 
 static void parse(const uint32_t *m, IpcRequest *rq, const uint32_t **data_words, unsigned *ndata) {
     memset(rq, 0, sizeof *rq);

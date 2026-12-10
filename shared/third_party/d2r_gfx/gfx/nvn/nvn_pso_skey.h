@@ -13,6 +13,10 @@ typedef struct {
 // bit 4 (TOTK) the vertex function emulates a sampler border colour Metal lacks (vs_fn_for, border_key).
 #define PSO_LAYERED 2u
 #define PSO_VBORDER 16u
+#if defined(GAME_XCX)
+// Bit 5: run vertex work and its storage writes, with rasterization disabled.
+#define PSO_RASTER_DISCARD 32u
+#endif
 
 typedef struct {
     uint8_t kind, fbmask;

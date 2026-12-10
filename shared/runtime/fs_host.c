@@ -7,15 +7,21 @@
 #include "autoload.h"
 #include "runtime.h"
 #include "fs_host.h"
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 #include "dlc.h"
+#endif
 #endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 #include <stdbool.h>
+#endif
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +38,8 @@
 #define R_INVALID_PATH 0x2ee602u
 #define R_OPEN_MODE 0x307402u
 #define R_APPEND_REQUIRED 0x2f5e02u
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_MK8DX)
@@ -39,11 +47,15 @@
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 #define R_UNSUPPORTED 0x313802u   /* fs UnsupportedOperation: a write to read-only storage */
+#endif
 #endif
 #endif
 #endif
 #include "game_version.h"
 #define TOTK_APPLICATION_ID GAME_TITLE_ID
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+enum { M_FREE, M_SAVE, M_TEMP, M_CACHE };
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 enum { M_FREE, M_SAVE, M_TEMP, M_CACHE };
 #else
@@ -54,6 +66,7 @@ enum { M_FREE, M_SAVE, M_TEMP, M_CACHE, M_AOC, M_SYSDATA };   /* M_AOC, M_SYSDAT
 enum { M_FREE, M_SAVE, M_TEMP, M_CACHE, M_AOC, M_SYSDATA };   /* M_AOC, M_SYSDATA: read-only folders */
 #else
 enum { M_FREE, M_SAVE, M_TEMP, M_CACHE };
+#endif
 #endif
 #endif
 #endif
@@ -64,10 +77,14 @@ enum { OPEN_READ = 1, OPEN_WRITE = 2, OPEN_APPEND = 4 };
 #define NDIRS 256
 
 typedef struct { int kind; char name[32]; char root[1024]; } Mount;
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+typedef struct { int fd, mode, save; } File;   /* save: on a save-data mount (counts for runtime_fs_save_busy) */
+#else
 #if defined(GAME_ACNH)
 typedef struct { int fd, mode, save, dlc; uint64_t base, size; } File;   /* DLC files are bounded read-only image slices. */
 #else
 typedef struct { int fd, mode, save; } File;   /* save: on a save-data mount (counts for runtime_fs_save_busy) */
+#endif
 #endif
 /* A RomFS directory is a snapshot of its children taken at open (rom != NULL; dir stays NULL). */
 struct RomEntry; typedef struct { DIR *dir; char path[1024]; int mode; struct RomEntry *rom; int64_t nrom, pos; } Dir;
@@ -75,6 +92,9 @@ static Mount mounts[16];
 static File files[NFILES];
 static Dir dirs[NDIRS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+static char profile[1024], save_root[1024];
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 static char profile[1024], save_root[1024];
 #else
@@ -85,6 +105,7 @@ static char profile[1024], save_root[1024], device_root[1024];
 static char profile[1024], save_root[1024], device_root[1024];
 #else
 static char profile[1024], save_root[1024];
+#endif
 #endif
 #endif
 #endif
@@ -101,11 +122,14 @@ int runtime_fs_save_busy(void) {
     if (atomic_load(&save_writers) > 0) return 1;
     return atomic_load(&save_dirty) && runtime_now_ns() - atomic_load(&save_changed_ns) < 3000000000ull;
 }
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 /* cloud_save.m (the game binaries); the probes that link this file alone keep their saves local. */
 __attribute__((weak)) void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) { (void)save_dir; (void)profile_dir; }
 __attribute__((weak)) void runtime_cloud_save_changed(void) {}
 __attribute__((weak)) void runtime_cloud_save_quit(void) {}
+#endif
 #endif
 static void make_dir(const char *p) { if (mkdir(p, 0700) && errno != EEXIST) runtime_fail("create profile storage directory"); }
 static int remove_tree(const char *path) {
@@ -127,6 +151,8 @@ static void init(void) {
     snprintf(p, sizeof p, "%s/save", profile); make_dir(p);
     need(snprintf(save_root, sizeof save_root, "%s/save/%016llx%016llx", profile, (unsigned long long)uid[1], (unsigned long long)uid[0]) < (int)sizeof save_root, "save path");
     make_dir(save_root);                                   /* launcher-style EnsureSaveData */
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_MK8DX)
@@ -145,11 +171,15 @@ static void init(void) {
 #endif
 #endif
 #endif
+#endif
     snprintf(p, sizeof p, "%s/temp", profile); remove_tree(p); make_dir(p);
     snprintf(p, sizeof p, "%s/cache", profile); make_dir(p);
     fprintf(stderr, "[totk] host save storage: %s\n", save_root);
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
     runtime_cloud_save_start(save_root, profile);   /* the sync folder's copy, when it is newer, before the game reads a save */
+#endif
 #endif
 }
 static void ready(void) { pthread_once(&once, init); }
@@ -157,12 +187,18 @@ static void ready(void) { pthread_once(&once, init); }
 /* ---------- mounts and paths ---------- */
 static unsigned mount_add(const char *name, int kind, const char *root) {
     if (!name || !*name || strlen(name) >= 32 || strchr(name, ':') || strchr(name, '/')) return R_INVALID_ARGUMENT;
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
     char prefix[40]; snprintf(prefix, sizeof prefix, "%s:/", name);
 #endif
+#endif
     pthread_mutex_lock(&lock);
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
     if (runtime_dlc_owns(prefix) || runtime_romfs_owns(prefix)) { pthread_mutex_unlock(&lock); return R_ALREADY_EXISTS; }
+#endif
 #endif
     int slot = -1;
     for (int i = 0; i < 16; i++) { if (mounts[i].kind && !strcmp(mounts[i].name, name)) { pthread_mutex_unlock(&lock); return R_ALREADY_EXISTS; } if (!mounts[i].kind && slot < 0) slot = i; }
@@ -187,16 +223,33 @@ static unsigned host_path_kind(const char *path, char *out, size_t cap, int *kin
     pthread_mutex_unlock(&lock);
     if (!m) return R_PATH_NOT_FOUND;
     if (kind) *kind = k;
+#if defined(GAME_DREAD)
+    /* Repeated separators collapse, as Horizon's fs normalizes them (Metroid Dread opens savedata://userdata/); "." and ".."
+       stay invalid here, since this becomes a host path. */
+    size_t L = (size_t)snprintf(out, cap, "%s", root); if (L >= cap) return R_INVALID_PATH;
+    for (const char *q = colon + 1; *q;) {
+        while (*q == '/') q++;
+        if (!*q) break;
+        const char *e = strchr(q, '/'); size_t len = e ? (size_t)(e - q) : strlen(q);
+        if (!component_ok(q, len) || memchr(q, '\\', len)) return R_INVALID_PATH;
+        if (L + 1 + len >= cap) return R_INVALID_PATH;
+        out[L++] = '/'; memcpy(out + L, q, len); L += len; out[L] = 0;
+        q += len;
+    }
+#else
     const char *rest = colon + 1;
     for (const char *q = rest + 1; *q;) { const char *e = strchr(q, '/'); size_t len = e ? (size_t)(e - q) : strlen(q); if (!e && !len) break; if (!component_ok(q, len) || memchr(q, '\\', len)) return R_INVALID_PATH; q = e ? e + 1 : q + len; }
     if (snprintf(out, cap, "%s%s", root, rest) >= (int)cap) return R_INVALID_PATH;
     size_t L = strlen(out); while (L > strlen(root) && out[L - 1] == '/') out[--L] = 0;
+#endif
     return 0;
 }
 static unsigned host_path(const char *path, char *out, size_t cap) { return host_path_kind(path, out, cap, NULL); }
 /* A change to save data through a path (create, delete, rename, directories): marks the save as in progress. */
 static unsigned save_change_path(const char *path, char *out, size_t cap) {
     int kind = M_FREE; unsigned r = host_path_kind(path, out, cap, &kind);
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_MK8DX)
@@ -207,12 +260,15 @@ static unsigned save_change_path(const char *path, char *out, size_t cap) {
 #endif
 #endif
 #endif
+#endif
     if (!r && kind == M_SAVE) save_touched();
     return r;
 }
 static unsigned errno_result(void) { return errno == ENOENT || errno == ENOTDIR ? R_PATH_NOT_FOUND : errno == EEXIST ? R_ALREADY_EXISTS : errno == ENOTEMPTY ? R_NOT_EMPTY : R_INVALID_ARGUMENT; }
 
 /* ---------- storage mounts ---------- */
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_MK8DX)
@@ -220,6 +276,7 @@ static unsigned errno_result(void) { return errno == ENOENT || errno == ENOTDIR 
 #if defined(GAME_W3)
 static void enable_file_data_cache(void *buffer, uint64_t size) { (void)buffer; (void)size; }
 static void disable_file_data_cache(void) {}
+#endif
 #endif
 #endif
 #endif
@@ -231,6 +288,15 @@ static unsigned mount_save(const char *name, const uint64_t *uid) {
 static unsigned char save_exists(uint64_t application, const uint64_t *uid) {
     ready(); uint64_t me[2]; runtime_account_uid(me);
     return application == TOTK_APPLICATION_ID && uid && uid[0] == me[0] && uid[1] == me[1];
+#if defined(GAME_XCX)
+}
+/* The current-title overloads have different ABIs from the explicit app-id
+   overload. Query the same real local profile, rather than entering SDK NAND IPC. */
+static unsigned char current_save_exists(const uint64_t *uid){return save_exists(TOTK_APPLICATION_ID,uid);}
+static unsigned current_save_exists_result(unsigned char *out,const uint64_t *uid){
+ if(!out||!uid)return R_INVALID_ARGUMENT;
+ *out=current_save_exists(uid);return 0;
+#endif
 }
 /* Other titles' save data (e.g. data-link bonuses) is not present on this host. */
 static unsigned mount_save_ro(const char *name, uint64_t application, const uint64_t *uid) {
@@ -268,12 +334,20 @@ static unsigned read_cache_list(int *count, CacheStorageInfo *out, uint64_t h, i
 }
 static void close_cache_list(uint64_t h) { free((void *)(uintptr_t)h); }
 static void unmount(const char *name) {
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
     if (runtime_dlc_unmount(name)) return;
+#endif
 #endif
     pthread_mutex_lock(&lock);
     for (int i = 0; i < 16; i++) if (mounts[i].kind && !strcmp(mounts[i].name, name)) { mounts[i].kind = M_FREE; pthread_mutex_unlock(&lock); return; }
     pthread_mutex_unlock(&lock);
+#if defined(GAME_ALC) || defined(GAME_EOW) || defined(GAME_XCX)
+    if (!runtime_romfs_owns(name)) runtime_fail("unmount of unknown fs mount");
+#elif defined(GAME_DREAD)
+    if (!runtime_romfs_unmount(name)) { fprintf(stderr, "[totk] Unmount(%s): not mounted\n", name ? name : "(null)"); runtime_fail("unmount of unknown fs mount"); }
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     if (!runtime_romfs_owns(name)) runtime_fail("unmount of unknown fs mount");
 #else
@@ -290,8 +364,13 @@ static void unmount(const char *name) {
 #endif
 #endif
 #endif
+#endif
 }
+#if defined(GAME_ALC)
+/* EnsureSaveData(uid) (Astral Chain): the profile's save folder is made when storage starts; only the local account owns one. */
+#else
 /* EnsureSaveData(uid) (Bayonetta 3): the profile's save folder is made when storage starts; only the local account owns one. */
+#endif
 static unsigned ensure_save(const uint64_t *uid) {
     ready(); uint64_t me[2]; runtime_account_uid(me);
     if (!uid || uid[0] != me[0] || uid[1] != me[1]) runtime_fail("EnsureSaveData for an unknown account");
@@ -304,8 +383,11 @@ static unsigned commit(const char *name) {
     if (!found) return R_PATH_NOT_FOUND;
     for (int i = 0; i < NFILES; i++) { pthread_mutex_lock(&lock); int fd = files[i].fd; pthread_mutex_unlock(&lock); if (fd > 0) fcntl(fd, F_FULLFSYNC); }
     if (save && !(getenv("TOTK_PROBE_NEGATIVE") && atoi(getenv("TOTK_PROBE_NEGATIVE")) == 23)) atomic_store(&save_dirty, 0);   /* 23: probe-save's negative control */
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
     if (save) runtime_cloud_save_changed();   /* a complete save: copied to the sync folder shortly */
+#endif
 #endif
     return 0;
 }
@@ -317,10 +399,25 @@ static File *file_of(uint64_t h, int *fd, int *mode) {
     return v > 0 ? f : NULL;
 }
 void runtime_fs_log(const char *what, const char *path);
+#if defined(GAME_EOW)
+/* TOTK_FS_LOG=2: also every read, size query and close of a RomFS file (which handle, where, how much, the result). */
+static int fs_log_level(void) { static int v = -1; if (v < 0) { const char *e = getenv("TOTK_FS_LOG"); v = e ? atoi(e) : 0; } return v; }
+static void fs_log_handle(const char *what, uint64_t h, int64_t a, uint64_t b, unsigned r) {
+    if (fs_log_level() >= 2) fprintf(stderr, "[totk-fs] %s h=%#llx %lld %llu -> %#x\n", what, (unsigned long long)h, (long long)a, (unsigned long long)b, r);
+}
+#endif
 static unsigned open_file(uint64_t *out, const char *path, int mode) {
     if (path && !runtime_romfs_owns(path)) runtime_fs_log(mode & 2 ? "write" : "read", path);
+#if defined(GAME_EOW)
+    if (runtime_romfs_owns(path)) { unsigned r = runtime_romfs_open(out, path, mode); fs_log_handle("open", r ? 0 : *out, mode, 0, r); return r; }
+#else
     if (runtime_romfs_owns(path)) return runtime_romfs_open(out, path, mode);
+#endif
     if (!out || !(mode & (OPEN_READ | OPEN_WRITE)) || (mode & ~7)) return R_INVALID_ARGUMENT;
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    char p[1100]; int kind = M_FREE; unsigned r = host_path_kind(path, p, sizeof p, &kind); if (r) return r;
+    struct stat st; if (stat(p, &st)) return R_PATH_NOT_FOUND; if (!S_ISREG(st.st_mode)) return R_PATH_NOT_FOUND;
+#else
 #if defined(GAME_ACNH)
     int dlc = runtime_dlc_owns(path), fd, kind = M_FREE; uint64_t base = 0, size = 0;
     char p[1100]; unsigned r;
@@ -346,19 +443,29 @@ static unsigned open_file(uint64_t *out, const char *path, int mode) {
 #endif
     struct stat st; if (stat(p, &st)) return R_PATH_NOT_FOUND; if (!S_ISREG(st.st_mode)) return R_PATH_NOT_FOUND;
 #endif
+#endif
     int save_writer = kind == M_SAVE && (mode & OPEN_WRITE);
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    int fd = open(p, (mode & OPEN_WRITE ? (mode & OPEN_READ ? O_RDWR : O_WRONLY) : O_RDONLY) | O_NOFOLLOW);
+    if (fd < 0) return errno_result();
+#else
 #if defined(GAME_ACNH)
 #else
     int fd = open(p, (mode & OPEN_WRITE ? (mode & OPEN_READ ? O_RDWR : O_WRONLY) : O_RDONLY) | O_NOFOLLOW);
     if (fd < 0) return errno_result();
 #endif
+#endif
     runtime_autoload_save_file_opened(path);   /* TOTK_AUTOLOAD: a slot's caption.sav starts the presses, its progress.sav ends them */
     pthread_mutex_lock(&lock);
     for (int i = 0; i < NFILES; i++) if (files[i].fd <= 0) {
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+        files[i] = (File){fd, mode, save_writer}; *out = FILE_BASE + (uint64_t)i; pthread_mutex_unlock(&lock);
+#else
 #if defined(GAME_ACNH)
         files[i] = (File){fd, mode, save_writer, dlc, base, size}; *out = FILE_BASE + (uint64_t)i; pthread_mutex_unlock(&lock);
 #else
         files[i] = (File){fd, mode, save_writer}; *out = FILE_BASE + (uint64_t)i; pthread_mutex_unlock(&lock);
+#endif
 #endif
         if (save_writer) { atomic_fetch_add(&save_writers, 1); save_touched(); }
         return 0;
@@ -366,6 +473,13 @@ static unsigned open_file(uint64_t *out, const char *path, int mode) {
     pthread_mutex_unlock(&lock); runtime_fail("host file handle table full");
 }
 static unsigned read_file(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_XCX)
+    if (runtime_romfs_handle(h)) return runtime_romfs_read(out, h, offset, buffer, size);
+    int fd, mode; if (!out || offset < 0 || (!buffer && size) || !file_of(h, &fd, &mode)) return R_INVALID_ARGUMENT;
+#elif defined(GAME_EOW)
+    if (runtime_romfs_handle(h)) { unsigned r = runtime_romfs_read(out, h, offset, buffer, size); fs_log_handle("read", h, offset, size, r); return r; }
+    int fd, mode; if (!out || offset < 0 || (!buffer && size) || !file_of(h, &fd, &mode)) return R_INVALID_ARGUMENT;
+#else
     if (runtime_romfs_handle(h)) return runtime_romfs_read(out, h, offset, buffer, size);
 #if defined(GAME_ACNH)
     int fd, mode; File *file;
@@ -373,7 +487,10 @@ static unsigned read_file(uint64_t *out, uint64_t h, int64_t offset, void *buffe
 #else
     int fd, mode; if (!out || offset < 0 || (!buffer && size) || !file_of(h, &fd, &mode)) return R_INVALID_ARGUMENT;
 #endif
+#endif
     if (!(mode & OPEN_READ)) return R_OPEN_MODE;
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
     uint64_t base = 0;
     if (file->dlc) {
@@ -382,12 +499,17 @@ static unsigned read_file(uint64_t *out, uint64_t h, int64_t offset, void *buffe
         base = file->base;
     }
 #endif
+#endif
     dm_guest_write_prepare(buffer, (size_t)size);
     uint64_t done = 0;
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    while (done < size) { ssize_t n = pread(fd, (uint8_t *)buffer + done, (size_t)(size - done), offset + (off_t)done); if (n < 0) runtime_fail("host save read failure"); if (!n) break; done += (uint64_t)n; }
+#else
 #if defined(GAME_ACNH)
     while (done < size) { ssize_t n = pread(fd, (uint8_t *)buffer + done, (size_t)(size - done), (off_t)(base + (uint64_t)offset + done)); if (n < 0) runtime_fail("host file read failure"); if (!n) break; done += (uint64_t)n; }
 #else
     while (done < size) { ssize_t n = pread(fd, (uint8_t *)buffer + done, (size_t)(size - done), offset + (off_t)done); if (n < 0) runtime_fail("host save read failure"); if (!n) break; done += (uint64_t)n; }
+#endif
 #endif
     *out = done; return 0;
 }
@@ -409,6 +531,15 @@ static unsigned write_file(uint64_t h, int64_t offset, const void *buffer, uint6
     return 0;
 }
 static unsigned file_size(int64_t *out, uint64_t h) {
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_XCX)
+    if (runtime_romfs_handle(h)) return runtime_romfs_size(out, h);
+    int fd; struct stat st; if (!out || !file_of(h, &fd, NULL) || fstat(fd, &st)) return R_INVALID_ARGUMENT;
+    *out = st.st_size; return 0;
+#elif defined(GAME_EOW)
+    if (runtime_romfs_handle(h)) { unsigned r = runtime_romfs_size(out, h); fs_log_handle("size", h, out ? *out : -1, 0, r); return r; }
+    int fd; struct stat st; if (!out || !file_of(h, &fd, NULL) || fstat(fd, &st)) return R_INVALID_ARGUMENT;
+    *out = st.st_size; return 0;
+#else
     if (runtime_romfs_handle(h)) return runtime_romfs_size(out, h);
 #if defined(GAME_ACNH)
     int fd; struct stat st; File *file;
@@ -417,6 +548,7 @@ static unsigned file_size(int64_t *out, uint64_t h) {
 #else
     int fd; struct stat st; if (!out || !file_of(h, &fd, NULL) || fstat(fd, &st)) return R_INVALID_ARGUMENT;
     *out = st.st_size; return 0;
+#endif
 #endif
 }
 static unsigned set_file_size(uint64_t h, int64_t size) {
@@ -427,7 +559,11 @@ static unsigned set_file_size(uint64_t h, int64_t size) {
 }
 static unsigned flush_file(uint64_t h) { int fd; if (!file_of(h, &fd, NULL)) return R_INVALID_ARGUMENT; fcntl(fd, F_FULLFSYNC); return 0; }
 static void close_file(uint64_t h) {
+#if defined(GAME_EOW)
+    if (runtime_romfs_handle(h)) { fs_log_handle("close", h, 0, 0, 0); runtime_romfs_close(h); return; }
+#else
     if (runtime_romfs_handle(h)) { runtime_romfs_close(h); return; }
+#endif
     if (!file_of(h, NULL, NULL)) runtime_fail("close invalid file handle");
     pthread_mutex_lock(&lock); int fd = files[h - FILE_BASE].fd, save = files[h - FILE_BASE].save; files[h - FILE_BASE].fd = 0; pthread_mutex_unlock(&lock);
     close(fd);
@@ -445,9 +581,15 @@ static unsigned rename_file(const char *from, const char *to) {
     return rename(a, b) ? errno_result() : 0;
 }
 static unsigned entry_type(int *out, const char *path) {
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_XCX)
+    if (runtime_romfs_owns(path)) return runtime_romfs_entry_type(out, path);
+#elif defined(GAME_EOW)
+    if (runtime_romfs_owns(path)) { unsigned r = runtime_romfs_entry_type(out, path); if (fs_log_level() >= 2) fprintf(stderr, "[totk-fs] entry %s -> %#x\n", path, r); return r; }
+#else
     if (runtime_romfs_owns(path)) return runtime_romfs_entry_type(out, path);
 #if defined(GAME_ACNH)
     if (runtime_dlc_owns(path)) return runtime_dlc_entry_type(out, path);
+#endif
 #endif
     char p[1100]; unsigned r = host_path(path, p, sizeof p); if (r) return r; struct stat st;
     if (!out) return R_INVALID_ARGUMENT; if (stat(p, &st)) return R_PATH_NOT_FOUND;
@@ -458,7 +600,25 @@ static unsigned entry_type(int *out, const char *path) {
 typedef struct { char name[769]; uint8_t pad0[3]; int8_t type; uint8_t pad1[3]; int64_t size; } DirectoryEntry;
 _Static_assert(sizeof(DirectoryEntry) == 0x310, "nn::fs::DirectoryEntry");
 static unsigned create_directory(const char *path) { char p[1100]; unsigned r = save_change_path(path, p, sizeof p); if (r) return r; return mkdir(p, 0700) ? errno_result() : 0; }
+#if defined(GAME_DREAD)
+static unsigned delete_directory(const char *path) { char p[1100]; unsigned r = save_change_path(path, p, sizeof p); if (r) return r; return rmdir(p) ? errno_result() : 0; }   /* empty folders only, as Horizon */
+#endif
 static unsigned delete_recursive(const char *path) { char p[1100]; unsigned r = save_change_path(path, p, sizeof p); if (r) return r; struct stat st; if (stat(p, &st)) return R_PATH_NOT_FOUND; return remove_tree(p) ? R_INVALID_ARGUMENT : 0; }
+#if defined(GAME_EOW)
+static unsigned clean_recursive(const char *path) {   /* CleanDirectoryRecursively: empty the directory, keep it */
+    char p[1100]; unsigned r = save_change_path(path, p, sizeof p); if (r) return r;
+    if (getenv("TOTK_FS_LOG")) fprintf(stderr, "[totk-fs] CleanDirectoryRecursively %s\n", path ? path : "(null)");
+    DIR *d = opendir(p); if (!d) return errno_result();
+    struct dirent *e; int bad = 0; char child[2048];
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(child, sizeof child, "%s/%s", p, e->d_name);
+        bad |= e->d_type == DT_DIR ? remove_tree(child) : unlink(child);
+    }
+    closedir(d);
+    return bad ? R_INVALID_ARGUMENT : 0;
+}
+#endif
 struct RomEntry { char name[769]; int is_dir; int64_t size; };
 typedef struct { struct RomEntry *list; int64_t n, cap; } RomList;
 static void rom_add(void *ctx, const char *name, int is_dir, int64_t size) {
@@ -468,11 +628,15 @@ static void rom_add(void *ctx, const char *name, int is_dir, int64_t size) {
 }
 static unsigned open_rom_directory(uint64_t *out, const char *path, int mode) {
     if (!out || mode < 1 || mode > 3) return R_INVALID_ARGUMENT;
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    RomList l = {0}; unsigned r = runtime_romfs_list(path, mode, rom_add, &l);
+#else
 #if defined(GAME_ACNH)
     RomList l = {0}; unsigned r = runtime_dlc_owns(path)
         ? runtime_dlc_directory(path, mode, rom_add, &l) : runtime_romfs_list(path, mode, rom_add, &l);
 #else
     RomList l = {0}; unsigned r = runtime_romfs_list(path, mode, rom_add, &l);
+#endif
 #endif
     if (r) { fprintf(stderr, "[totk] RomFS directory %s: result %#x\n", path, r); free(l.list); return r; }
     fprintf(stderr, "[totk] RomFS directory %s: %lld entries\n", path, (long long)l.n);
@@ -485,10 +649,14 @@ static unsigned open_rom_directory(uint64_t *out, const char *path, int mode) {
 }
 static unsigned open_directory(uint64_t *out, const char *path, int mode) {
     if (getenv("TOTK_FS_LOG")) fprintf(stderr, "[totk-fs] OpenDirectory %s mode %d\n", path ? path : "(null)", mode);
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+    if (runtime_romfs_owns(path)) return open_rom_directory(out, path, mode);
+#else
 #if defined(GAME_ACNH)
     if (runtime_romfs_owns(path) || runtime_dlc_owns(path)) return open_rom_directory(out, path, mode);
 #else
     if (runtime_romfs_owns(path)) return open_rom_directory(out, path, mode);
+#endif
 #endif
     char p[1100]; unsigned r = host_path(path, p, sizeof p); if (r) return r; if (!out || mode < 1 || mode > 3) return R_INVALID_ARGUMENT;
     DIR *d = opendir(p); if (!d) return errno_result();
@@ -523,12 +691,21 @@ static void close_directory(uint64_t h) {
 }
 /* The fs priority only orders I/O inside the system fs process; host I/O is unordered. */
 static void set_priority(int priority) { (void)priority; }
+#if defined(GAME_ALC) || defined(GAME_EOW) || defined(GAME_XCX)
+#elif defined(GAME_DREAD)
+/* SetAllocator (Metroid Dread calls it first thing): the allocator of the SDK's own fs library. The host answers fs
+   itself and never allocates guest memory for it, so there is nothing to keep. */
+static void set_allocator(void *(*alloc)(uint64_t), void (*release)(void *, uint64_t)) { (void)alloc; (void)release; }
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 static void set_fs_allocator(void *a, void *b) { (void)a; (void)b; }
 static int access_log_disabled(void) { return 0; }
 static int handle_access_log_disabled(const void *p) { (void)p; return 0; }
 #endif
+#endif
 
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_MK8DX)
@@ -643,8 +820,11 @@ static unsigned save_data_size(int64_t *size, int64_t *journal, const uint64_t *
 #endif
 #endif
 #endif
+#endif
 /* make probe-save: the "save in progress" state the window close waits on, through the fs entry points the game uses
    (a fresh profile in build/probe-save-profile; no game). */
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 enum { DEVICE_SAVE_START = 0x6f00000, DEVICE_SAVE_MAX = 0x24000000 };
 static unsigned commit_option(const char *name, const void *option);
@@ -654,12 +834,20 @@ static unsigned restore_flag(bool *out, const char *mount);
 static unsigned rename_directory(const char *from, const char *to);
 static unsigned directory_entry_count(int64_t *out, uint64_t h);
 #endif
+#endif
 void runtime_save_probe(void) {
     const char *dir = "build/probe-save-profile";   /* a fresh profile each run (a failed run leaves it for a look) */
     remove_tree(dir); setenv("TOTK_PROFILE_DIR", dir, 1);
     unsigned checks = 0; uint64_t uid[2]; runtime_account_uid(uid); uint64_t h = 0;
 #define CHECK(c, what) do { checks++; if (!(c)) { fprintf(stderr, "save probe: %s\n", what); runtime_fail("save probe failed"); } } while (0)
     CHECK(mount_save("save", uid) == 0 && mount_temp("temp") == 0, "mount save and temporary storage");
+#if defined(GAME_XCX)
+    unsigned char exists = 0; uint64_t other_uid[2] = {uid[0] ^ 1, uid[1]};
+    CHECK(current_save_exists(uid) && !current_save_exists(other_uid), "current-title save existence checks account identity");
+    CHECK(current_save_exists_result(&exists, uid) == 0 && exists, "Result/out-bool save existence overload");
+    CHECK(current_save_exists_result(&exists, other_uid) == 0 && !exists, "other account has no save");
+    CHECK(current_save_exists_result(NULL, uid) == R_INVALID_ARGUMENT && current_save_exists_result(&exists, NULL) == R_INVALID_ARGUMENT, "save existence rejects null arguments");
+#endif
     CHECK(!runtime_fs_save_busy(), "idle at start");
     CHECK(create_file("save:/a.sav", 16) == 0 && runtime_fs_save_busy(), "creating a save file starts a save");
     CHECK(commit("save") == 0 && !runtime_fs_save_busy(), "commit ends it");
@@ -679,6 +867,8 @@ void runtime_save_probe(void) {
     CHECK(create_file("temp:/t.bin", 4) == 0 && !runtime_fs_save_busy(), "temporary storage does not count");
     CHECK(rename_file("save:/b.sav", "save:/c.sav") == 0 && runtime_fs_save_busy(), "renaming save data");
     CHECK(commit("save") == 0 && !runtime_fs_save_busy() && delete_file("save:/c.sav") == 0 && runtime_fs_save_busy() && commit("save") == 0, "delete and commit");
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
     /* Animal Crossing 3.0.1's save calls (2026-10-29): commit with options, the device save size and its extension,
        the restore flag, renaming a directory, counting a directory's entries. */
@@ -701,8 +891,28 @@ void runtime_save_probe(void) {
     CHECK(open_directory(&d, "save:/", 1) == 0 && directory_entry_count(&count, d) == 0 && count == 2, "directories only");
     close_directory(d); commit("save");
 #endif
+#endif
 #undef CHECK
     remove_tree(dir);
+#if defined(GAME_ALC) || defined(GAME_EOW) || defined(GAME_XCX)
+    printf("{\"status\":\"pass\",\"probe\":\"probe-save\",\"checks\":%u,\"scope\":\"save-in-progress state (runtime_fs_save_busy) through open / write / close / create / rename / delete / commit on a save mount; reads and temporary storage do not count; stale uncommitted changes do not hold a close\"}\n", checks);
+}
+
+#elif defined(GAME_DREAD)
+    printf("{\"status\":\"pass\",\"probe\":\"probe-save\",\"checks\":%u,\"scope\":\"save-in-progress state (runtime_fs_save_busy) through open / write / close / create / rename / delete / commit on a save mount; reads and temporary storage do not count; stale uncommitted changes do not hold a close\"}\n", checks);
+}
+
+/* TOTK_FS_LOG: the result of each save-side path operation as well (a game may quit on one it cannot handle). */
+static int fs_result_log(void) { static int on = -1; if (on < 0) on = getenv("TOTK_FS_LOG") != NULL; return on; }
+static unsigned logged(const char *op, const char *path, unsigned r) { if (fs_result_log() && path && !runtime_romfs_owns(path)) fprintf(stderr, "[totk-fs] %s %s -> %#x\n", op, path, r); return r; }
+static unsigned log_open_file(uint64_t *out, const char *path, int mode) { return logged("OpenFile", path, open_file(out, path, mode)); }
+static unsigned log_create_file(const char *path, int64_t size) { return logged("CreateFile", path, create_file(path, size)); }
+static unsigned log_delete_file(const char *path) { return logged("DeleteFile", path, delete_file(path)); }
+static unsigned log_rename_file(const char *from, const char *to) { return logged("RenameFile", from, rename_file(from, to)); }
+static unsigned log_create_directory(const char *path) { return logged("CreateDirectory", path, create_directory(path)); }
+static unsigned log_open_directory(uint64_t *out, const char *path, int mode) { return logged("OpenDirectory", path, open_directory(out, path, mode)); }
+static unsigned log_commit(const char *name) { return logged("Commit", name, commit(name)); }
+#else
 #if defined(GAME_ACNH)
     printf("{\"status\":\"pass\",\"probe\":\"probe-save\",\"checks\":%u,\"scope\":\"save-in-progress state (runtime_fs_save_busy) through open / write / close / create / rename / delete / commit on a save mount; reads and temporary storage do not count; stale uncommitted changes do not hold a close; commit with options, device save size and extension, restore flag, directory rename and entry count\"}\n", checks);
 }
@@ -833,8 +1043,14 @@ static unsigned query_mount_system_data(size_t *out, uint64_t data_id) {
 #endif
 }
 
+#endif
 void *runtime_fs_host_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
+#if defined(GAME_ALC) || defined(GAME_EOW) || defined(GAME_XCX)
+        {"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", open_file}, {"_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", file_size},
+#elif defined(GAME_DREAD)
+        {"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", log_open_file}, {"_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", file_size},
+#else
 #if defined(GAME_ACNH)
         {"_ZN2nn2fs19MountDeviceSaveDataEPKc", mount_device_save},
         {"_ZN2nn2fs19MountDeviceSaveDataEPKcNS_3ncm13ApplicationIdE", mount_device_save_app},
@@ -855,16 +1071,30 @@ void *runtime_fs_host_override(const char *name) {
         {"_ZN2nn2fs29QueryMountSystemDataCacheSizeEPmNS_3ncm12SystemDataIdE", query_mount_system_data},
 #endif
         {"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", open_file}, {"_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", file_size},
+#endif
         {"_ZN2nn2fs9CloseFileENS0_10FileHandleE", close_file}, {"_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", entry_type},
         {"_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", read_file}, {"_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE", read_options},
         {"_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm", read_exact},
         {"_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", write_file},
         {"_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", set_file_size}, {"_ZN2nn2fs9FlushFileENS0_10FileHandleE", flush_file},
+#if defined(GAME_DREAD)
+        {"_ZN2nn2fs10CreateFileEPKcl", log_create_file}, {"_ZN2nn2fs10DeleteFileEPKc", log_delete_file}, {"_ZN2nn2fs10RenameFileEPKcS2_", log_rename_file},
+        {"_ZN2nn2fs15CreateDirectoryEPKc", log_create_directory}, {"_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", delete_recursive},
+        {"_ZN2nn2fs15DeleteDirectoryEPKc", delete_directory}, {"_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE", set_allocator},   /* Metroid Dread */
+        {"_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", log_open_directory},
+#elif defined(GAME_EOW)
+        {"_ZN2nn2fs10CreateFileEPKcl", create_file}, {"_ZN2nn2fs10DeleteFileEPKc", delete_file}, {"_ZN2nn2fs10RenameFileEPKcS2_", rename_file},
+        {"_ZN2nn2fs15CreateDirectoryEPKc", create_directory}, {"_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", delete_recursive}, {"_ZN2nn2fs25CleanDirectoryRecursivelyEPKc", clean_recursive},
+        {"_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", open_directory},
+#else
         {"_ZN2nn2fs10CreateFileEPKcl", create_file}, {"_ZN2nn2fs10DeleteFileEPKc", delete_file}, {"_ZN2nn2fs10RenameFileEPKcS2_", rename_file},
         {"_ZN2nn2fs15CreateDirectoryEPKc", create_directory}, {"_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", delete_recursive},
         {"_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", open_directory},
+#endif
         {"_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl", read_directory},
         {"_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE", close_directory},
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_MK8DX)
@@ -877,17 +1107,33 @@ void *runtime_fs_host_override(const char *name) {
 #endif
 #endif
 #endif
+#endif
         {"_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", mount_save},
         {"_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", mount_save_ro},
         {"_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE", save_exists},
+#if defined(GAME_ALC)
+        {"_ZN2nn2fs21MountTemporaryStorageEPKc", mount_temp}, {"_ZN2nn2fs7UnmountEPKc", unmount}, {"_ZN2nn2fs6CommitEPKc", commit},
+        {"_ZN2nn2fs14CommitSaveDataEPKc", commit}, {"_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", ensure_save},   /* Astral Chain */
+#elif defined(GAME_DREAD)
+        {"_ZN2nn2fs21MountTemporaryStorageEPKc", mount_temp}, {"_ZN2nn2fs7UnmountEPKc", unmount}, {"_ZN2nn2fs6CommitEPKc", log_commit},
+        {"_ZN2nn2fs14CommitSaveDataEPKc", log_commit}, {"_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", ensure_save},   /* Bayonetta 3 */
+#elif defined(GAME_XCX)
+        {"_ZN2nn2fs18IsSaveDataExistingERKNS_7account3UidE", current_save_exists},
+        {"_ZN2nn2fs18IsSaveDataExistingEPbRKNS_7account3UidE", current_save_exists_result},
         {"_ZN2nn2fs21MountTemporaryStorageEPKc", mount_temp}, {"_ZN2nn2fs7UnmountEPKc", unmount}, {"_ZN2nn2fs6CommitEPKc", commit},
         {"_ZN2nn2fs14CommitSaveDataEPKc", commit}, {"_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", ensure_save},   /* Bayonetta 3 */
+#else
+        {"_ZN2nn2fs21MountTemporaryStorageEPKc", mount_temp}, {"_ZN2nn2fs7UnmountEPKc", unmount}, {"_ZN2nn2fs6CommitEPKc", commit},
+        {"_ZN2nn2fs14CommitSaveDataEPKc", commit}, {"_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", ensure_save},   /* Bayonetta 3 */
+#endif
         {"_ZN2nn2fs18CreateCacheStorageEill", create_cache}, {"_ZN2nn2fs18DeleteCacheStorageEi", delete_cache},
         {"_ZN2nn2fs17MountCacheStorageEPKci", mount_cache},
         {"_ZN2nn2fs20OpenCacheStorageListEPNS0_22CacheStorageListHandleE", open_cache_list},
         {"_ZN2nn2fs20ReadCacheStorageListEPiPNS0_16CacheStorageInfoENS0_22CacheStorageListHandleEi", read_cache_list},
         {"_ZN2nn2fs21CloseCacheStorageListENS0_22CacheStorageListHandleE", close_cache_list},
         {"_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE", set_priority},
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         {"_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE", set_fs_allocator},
         {"_ZN2nn2fs6detail18IsEnabledAccessLogEv", access_log_disabled},
@@ -915,6 +1161,7 @@ void *runtime_fs_host_override(const char *name) {
         {"_ZN2nn2fs15DeleteDirectoryEPKc", delete_directory},
         {"_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE", directory_entry_count},
         {"_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE", save_data_size},
+#endif
 #endif
 #endif
 #endif

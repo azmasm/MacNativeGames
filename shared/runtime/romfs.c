@@ -4,8 +4,11 @@
 #include "romfs_config.h"
 #include "game_version.h"
 #include "fs_host.h"
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_XCX)
+#else
 #if defined(GAME_ACNH)
 #include "dlc.h"
+#endif
 #endif
 #include "romfs_path.h"
 #include <CommonCrypto/CommonDigest.h>
@@ -230,6 +233,10 @@ void runtime_fs_init(void) {
  need(file_count<1000000&&strings_offset==24+file_count*24&&strings_offset<index_size,"RomFS index layout");
  const char *previous=NULL;
  for(uint64_t i=0;i<file_count;i++){Entry e=entry(i);need(e.offset<=ROMFS_IMAGE_SIZE&&e.size<=ROMFS_IMAGE_SIZE-e.offset,"RomFS file bounds");need(e.name<index_size-strings_offset&&e.len>1&&e.len<=index_size-strings_offset-e.name,"RomFS name bounds");const char *name=entry_name(e);need(name[e.len-1]==0&&strlen(name)==e.len-1&&(!previous||strcmp(previous,name)<0),"RomFS sorted paths");previous=name;}
+#if defined(GAME_ALC) || defined(GAME_DREAD) || defined(GAME_XCX)
+ need(snprintf(path,sizeof(path),"%s/romfs.bin",dir)<(int)sizeof(path),"RomFS image path");image_fd=open(path,O_RDONLY);
+ if(image_fd<0)open_chunks(dir);
+#else
 #if defined(GAME_ACNH)
  /* TOTK_ROMFS_DATA: the folder of the image (romfs.bin or its parts) when it is not the index's: the phone keeps it in
     Documents/GameData (the shared app's main.m, games/totk/ios/tools/install_device.py --game-data), as Tears of the
@@ -259,6 +266,7 @@ void runtime_fs_init(void) {
 #endif
 #endif
 #endif
+#endif
  else need(fstat(image_fd,&st)==0&&(uint64_t)st.st_size==ROMFS_IMAGE_SIZE,"RomFS image size");
  verify_image(image_fd,dir);
  if(!nchunks&&getenv("TOTK_ROMFS_MMAP")&&strcmp(getenv("TOTK_ROMFS_MMAP"),"0")){
@@ -271,17 +279,53 @@ void runtime_fs_init(void) {
  fprintf(stderr,"[totk] native read-only RomFS ready: %llu files\n",(unsigned long long)file_count);
 }
 static int path_ok(const char *p) {return romfs_path_valid_relative(p);}
+#if defined(GAME_DREAD)
+static const char *rom_path(const char *path) {   /* normalized as Horizon does; callers use or copy it at once */
+ static _Thread_local char normalized[4096];
+ return romfs_path_normalize(mount_name,path,normalized,sizeof normalized);
+#else
 static const char *rom_path(const char *path) {
  return romfs_path_relative(mount_name,path);
+#endif
 }
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
+#if defined(GAME_DREAD)
+static void fs_log(const char *what,const char *path);
+#endif
 static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
  (void)cache;(void)size;runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=sizeof(mount_name)||strchr(name,'/')||strchr(name,':'))return INVALID;
+#if defined(GAME_ALC) || defined(GAME_XCX)
+ if(*mount_name&&strcmp(name,mount_name))runtime_fail("second RomFS mount not implemented");strcpy(mount_name,name);return 0;
+#elif defined(GAME_DREAD)
+ if(*mount_name&&strcmp(name,mount_name))runtime_fail("second RomFS mount not implemented");strcpy(mount_name,name);fs_log("mount",name);return 0;
+#else
 #if defined(GAME_ACNH)
  char prefix[40];snprintf(prefix,sizeof prefix,"%s:/",name);if(runtime_dlc_owns(prefix))return 0x402u;
 #endif
  if(*mount_name&&strcmp(name,mount_name))runtime_fail("second RomFS mount not implemented");strcpy(mount_name,name);return 0;
+#endif
 }
+#if defined(GAME_ALC)
+static unsigned mount_rom_name(const char *name) {return mount_rom(name,NULL,0);}   /* SDK 13 MountRom without a cache buffer (Astral Chain) */
+static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
+/* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
+#elif defined(GAME_DREAD)
+static unsigned mount_rom_name(const char *name) {return mount_rom(name,NULL,0);}   /* SDK 13 MountRom without a cache buffer (Bayonetta 3) */
+/* QueryMountRomCacheSize: what the SDK computes for this RomFS, its four metadata tables (directory and file hash
+   tables, directory and file entries; header fields 2, 4, 6, 8 of the verified image). The host does not use the cache,
+   but the size matters: Metroid Dread allocates a buffer of it and mounts the RomFS only when that allocation is not
+   null, which an answer of 0 made it. */
+static unsigned cache_size(uint64_t *out) {
+ if(!out)return INVALID;runtime_fs_init();uint64_t h[10];
+ need(src_pread(image_fd,h,sizeof h,0)==(ssize_t)sizeof h&&h[0]==sizeof h,"RomFS header");
+ *out=h[2]+h[4]+h[6]+h[8];return 0;
+}
+/* TOTK_FS_LOG=1: log every RomFS open with the time since start (2: every read as well, runtime_romfs_read) (shows how far the game gets without a picture). */
+#elif defined(GAME_XCX)
+static unsigned mount_rom_name(const char *name) {return mount_rom(name,NULL,0);}   /* SDK 13 MountRom without a cache buffer (Bayonetta 3) */
+static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
+/* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
+#else
 static unsigned mount_rom_name(const char *name) {return mount_rom(name,NULL,0);}   /* SDK 13 MountRom without a cache buffer (Bayonetta 3) */
 #if defined(GAME_ACNH)
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
@@ -302,6 +346,7 @@ static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 
 #endif
 #endif
 /* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
+#endif
 static void fs_log(const char *what,const char *path){static int on=-1;static uint64_t t0;if(on<0){on=getenv("TOTK_FS_LOG")!=NULL;t0=runtime_now_ns();}if(on)fprintf(stderr,"[totk-fs] %8.3f %s %s\n",(runtime_now_ns()-t0)/1e9,what,path);}
 void runtime_fs_log(const char *what,const char *path){fs_log(what,path);}
 unsigned runtime_romfs_open(uint64_t *out,const char *path,int mode) {
@@ -332,6 +377,10 @@ unsigned runtime_romfs_read(uint64_t *out,uint64_t h,int64_t offset,void *buffer
   if(now-last>1000000000ULL&&atomic_compare_exchange_strong(&read_report_ns,&last,now))
    fprintf(stderr,"[totk-fs] read window t=%.3f calls=%llu bytes=%llu wall_ms=%.3f prepare_ms=%.3f\n",now/1e9,
     (unsigned long long)atomic_exchange(&read_calls,0),(unsigned long long)atomic_exchange(&read_bytes,0),atomic_exchange(&read_ns,0)/1e6,atomic_exchange(&read_prepare_ns,0)/1e6);}
+#if defined(GAME_DREAD)
+ {static int reads=-1;if(reads<0){const char *v=getenv("TOTK_FS_LOG");reads=v&&!strcmp(v,"2");}   /* TOTK_FS_LOG=2: every read too */
+  if(reads)fprintf(stderr,"[totk-fs] read h=%#llx at=%#llx off=%#llx size=%#llx -> %#llx\n",(unsigned long long)h,(unsigned long long)e.offset,(unsigned long long)offset,(unsigned long long)size,(unsigned long long)done);}
+#endif
  *out=done;return 0;
 }
 unsigned runtime_romfs_size(int64_t *out,uint64_t h) {Entry e;if(!out||!handle_entry(h,&e))return INVALID;int fd;uint64_t base,size;handle_source(h,&e,&fd,&base,&size);*out=(int64_t)size;return 0;}
@@ -340,9 +389,15 @@ unsigned runtime_romfs_entry_type(int *out,const char *path) {
  if(!out)return INVALID;const char *p=rom_path(path);if(!p)return NOT_FOUND;if(file_index(p)!=UINT64_MAX){*out=1;return 0;}
  char dir[4096];if(snprintf(dir,sizeof(dir),"%s/",p)>=(int)sizeof(dir))return INVALID;if(folder_exists(dir)){*out=0;return 0;}return NOT_FOUND;
 }
+#if defined(GAME_ALC)
+/* Directory listing (Astral Chain lists Contents:/): the immediate children of a folder, from the sorted index and the
+   added files. A name with no further '/' is a file; the first segment of a longer one is a subfolder, and the sorted
+   order keeps a subfolder's paths together, so each is reported once per source. */
+#else
 /* Directory listing (Bayonetta 3 lists Contents:/): the immediate children of a folder, from the sorted index and the
    added files. A name with no further '/' is a file; the first segment of a longer one is a subfolder, and the sorted
    order keeps a subfolder's paths together, so each is reported once per source. */
+#endif
 static void list_source(const char *prefix,size_t n,int mode,const char *(*name_at)(uint64_t),uint64_t (*size_at)(uint64_t),uint64_t from,uint64_t to,
                         void (*add)(void *,const char *,int,int64_t),void *ctx,char *last_dir) {
  for(uint64_t i=from;i<to;i++){const char *full=name_at(i);if(strncmp(full,prefix,n))break;const char *rest=full+n,*slash=strchr(rest,'/');
@@ -367,6 +422,14 @@ unsigned runtime_romfs_list(const char *path,int mode,void (*add)(void *ctx,cons
  last[0]=0;list_source(prefix,n,mode,added_name,added_size,lo,nadded,add,ctx,last);
  return 0;
 }
+#if defined(GAME_DREAD)
+/* Unmount of the RomFS by its mount name (Metroid Dread unmounts "rom" after the title movies): the name is released, so
+   a later MountRom under any name works. 1 when name was the RomFS mount. */
+int runtime_romfs_unmount(const char *name) {
+ pthread_mutex_lock(&lock);int ours=name&&*mount_name&&!strcmp(name,mount_name);if(ours)*mount_name=0;pthread_mutex_unlock(&lock);
+ if(ours)fs_log("unmount",name);return ours;
+}
+#endif
 int runtime_romfs_owns(const char *path) {size_t n=strlen(mount_name);return n&&path&&!strncmp(path,mount_name,n)&&path[n]==':';}
 int runtime_romfs_handle(uint64_t h) {return h>0x100000000ULL&&h<0x100000000ULL+NH;}
 unsigned runtime_romfs_read_options(uint64_t *out,uint64_t h,int64_t off,void *buf,uint64_t size) {return runtime_romfs_read(out,h,off,buf,size);}
@@ -377,9 +440,22 @@ void *runtime_fs_override(const char *name) {
 }
 void runtime_fs_probe(void) {
  runtime_fs_init();need(mount_rom("rom",NULL,0)==0,"mount RomFS");unsigned count=0;uint8_t buffer[257];uint64_t sum=0;
+#if defined(GAME_XCX)
+ /* Exercise an actual checked XCX resource, without assuming Zelda filenames. */
+#else
  /* Audio stream paths include an extra slash after the mount root. Verify
     actual resource lookup and bytes, while still rejecting path traversal. */
+#endif
  {
+#if defined(GAME_ALC) || defined(GAME_DREAD)
+  const char *name="Sound/Resource/Stream/Dm_OP_0001.bwav";
+  char path[256];uint8_t expected[257],actual[257];uint64_t h,n;
+#elif defined(GAME_XCX)
+  uint64_t selected=0;while(selected<file_count&&entry(selected).size<257)selected++;
+  need(selected<file_count,"RomFS probe needs a resource of at least 257 bytes");
+  const char *name=entry_name(entry(selected));
+  char path[256];uint8_t expected[257],actual[257];uint64_t h,n;
+#else
 #if defined(GAME_ACNH)
   const char *name=NULL;
   for(uint64_t i=0;i<file_count;i++){Entry e=entry(i);const char *p=entry_name(e);size_t len=strlen(p);
@@ -390,6 +466,7 @@ void runtime_fs_probe(void) {
   const char *name="Sound/Resource/Stream/Dm_OP_0001.bwav";
   char path[256];uint8_t expected[257],actual[257];uint64_t h,n;
 #endif
+#endif
   snprintf(path,sizeof path,"rom:/%s",name);
   need(!runtime_romfs_open(&h,path,1),"open normal audio path");
   need(!runtime_romfs_read(&n,h,0,expected,sizeof expected)&&n==sizeof expected,"read normal audio path");runtime_romfs_close(h);
@@ -399,14 +476,25 @@ void runtime_fs_probe(void) {
    need(!runtime_romfs_open(&h,path,1),"open normalized audio stream path");
    need(!runtime_romfs_read(&n,h,0,actual,sizeof actual)&&n==sizeof actual&&!memcmp(actual,expected,sizeof actual),"normalized audio stream bytes");runtime_romfs_close(h);
   }
+#if defined(GAME_ALC) || defined(GAME_DREAD)
+  need(runtime_romfs_open(&h,"rom://../Sound/Resource/Stream/Dm_OP_0001.bwav",1)!=0,"reject traversal after repeated root separator");
+#elif defined(GAME_XCX)
+  need(runtime_romfs_open(&h,"rom://../main",1)!=0,"reject traversal after repeated root separator");
+#else
 #if defined(GAME_ACNH)
   need(snprintf(path,sizeof path,"rom://../%s",name)<(int)sizeof path,"audio traversal probe path");
   need(runtime_romfs_open(&h,path,1)!=0,"reject traversal after repeated root separator");
 #else
   need(runtime_romfs_open(&h,"rom://../Sound/Resource/Stream/Dm_OP_0001.bwav",1)!=0,"reject traversal after repeated root separator");
 #endif
+#endif
  }
+#if defined(GAME_XCX)
+ uint64_t step=file_count/64;if(!step)step=1;
+ for(uint64_t i=0;i<file_count;i+=step){Entry e=entry(i);char p[4096];need(snprintf(p,sizeof(p),"rom:/%s",entry_name(e))<(int)sizeof(p),"probe path");uint64_t h=0,n=0;int64_t size;need(!runtime_romfs_open(&h,p,1)&&!runtime_romfs_size(&size,h)&&(uint64_t)size==e.size,"probe open/size");need(!runtime_romfs_read(&n,h,0,buffer,sizeof(buffer)),"probe partial read");for(uint64_t j=0;j<n;j++)sum=sum*131+buffer[j];need(!runtime_romfs_read(&n,h,size,buffer,1)&&n==0,"probe EOF");runtime_romfs_close(h);count++;}
+#else
  for(uint64_t i=0;i<file_count;i+=file_count/64){Entry e=entry(i);char p[4096];need(snprintf(p,sizeof(p),"rom:/%s",entry_name(e))<(int)sizeof(p),"probe path");uint64_t h=0,n=0;int64_t size;need(!runtime_romfs_open(&h,p,1)&&!runtime_romfs_size(&size,h)&&(uint64_t)size==e.size,"probe open/size");need(!runtime_romfs_read(&n,h,0,buffer,sizeof(buffer)),"probe partial read");for(uint64_t j=0;j<n;j++)sum=sum*131+buffer[j];need(!runtime_romfs_read(&n,h,size,buffer,1)&&n==0,"probe EOF");runtime_romfs_close(h);count++;}
+#endif
  for(size_t k=0;k<noverlay;k++){char p[4096];need(snprintf(p,sizeof(p),"rom:/%s",overlays[k].name)<(int)sizeof(p),"probe overlay path");
   if(overlays[k].index>=file_count){int type=-1;char *slash=strchr(overlays[k].name,'/')?strrchr(p,'/'):NULL;
    if(slash){*slash=0;need(!runtime_romfs_entry_type(&type,p)&&type==0,"probe added file's folder");*slash='/';}

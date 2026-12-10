@@ -37,7 +37,10 @@ static float g_aspect_wide;               /* the ratio of the wide step: the pan
 static int g_aspect_named;                /* TOTK_ASPECT gave it */
 static atomic_int g_aspect_step;          /* ASPECT_STEP_GAME or _WIDE (the Mac), _FIT (the phone: the screen's shape) */
 static _Atomic(uint32_t) g_aspect_view;   /* the drawable's width / height (frontend.m, frontend_ios.m), float bits */
+#if defined(GAME_ALC)
+#else
 static atomic_int g_aspect_fit_wanted;    /* Mac: 自适应窗口分辨率 on (settings_game.h); may come before the stubs are in */
+#endif
 
 /* TOTK_ASPECT as a ratio (0 when unset or "0"). A malformed value stops the start. */
 static inline double aspect_requested(void) {
@@ -60,6 +63,8 @@ float runtime_aspect_ratio(void) {
 }
 float runtime_aspect_start(void) { return g_aspect_named ? g_aspect_wide : 0; }   /* TOTK_ASPECT's ratio, 0 without it */
 
+#if defined(GAME_ALC)
+#else
 /* A game whose cameras take their ratio only when made (Animal Crossing: game_patches.c) hands the new ratio to its
    live projections here; ratio 0 = the game's own. Such a game defines ASPECT_CHANGED_HOOK before including this file
    and gives the function; the other ports get this empty one. */
@@ -69,6 +74,7 @@ void runtime_aspect_changed(float a);
 static inline void runtime_aspect_changed(float a) { (void)a; }
 #endif
 
+#endif
 /* Puts the ratio of the panel's step (and its Vert+ factor) on the data page; logs a change. */
 static void aspect_apply(void) {
     if (!g_aspect_slot) return;
@@ -80,7 +86,10 @@ static void aspect_apply(void) {
         if (a && k) fprintf(stderr, "[totk] aspect ratio %.4f, vertical view widened %.3fx (Vert+)\n", a, k);
         else if (a) fprintf(stderr, "[totk] aspect ratio %.4f\n", a);
         else fprintf(stderr, "[totk] aspect ratio 16:9 (the game's own)\n");
+#if defined(GAME_ALC)
+#else
         runtime_aspect_changed(a);
+#endif
     }
 }
 
@@ -89,6 +98,8 @@ void runtime_aspect_view(double w, double h) {
     if (!(w > 0 && h > 0)) return;
     atomic_store(&g_aspect_view, aspect_float_bits((float)(w / h)));
     if (atomic_load(&g_aspect_step) == ASPECT_STEP_FIT) aspect_apply();
+#if defined(GAME_ALC)
+#else
 }
 
 #if !TARGET_OS_IPHONE
@@ -119,6 +130,7 @@ int runtime_aspect_vr(float a, float k) {
     if (k < 0) fprintf(stderr, "[totk] aspect for VR: ratio %.4f, vertical view fixed (half-angle tangent %.4f)\n", a, -k);
     else fprintf(stderr, "[totk] aspect for VR: ratio %.4f, vertical view widened %.3fx\n", a, k);
     return 1;
+#endif
 }
 
 /* The settings panel: a ratio (0.5..8; within 1% of 16:9 the game's own). Returns 0 where it is not available (iPhone /
@@ -178,13 +190,21 @@ static inline void aspect_install(Module *m, const char *version, const uint64_t
     int vert = vert_off && aspect_vert_wanted(getenv("TOTK_ASPECT_VERT"));
     void *tanf_at = vert ? runtime_symbol("tanf") : NULL, *atanf_at = vert ? runtime_symbol("atanf") : NULL;
     if (vert && (!tanf_at || !atanf_at)) { fprintf(stderr, "[totk] aspect patch: the game's tanf / atanf not found, no Vert+\n"); vert = 0; }
+#if defined(GAME_ALC)
+#else
     /* An area is main's text padding (below its first read-only page) or the patch area's tail (after the rewritten
        image, below the loader's data page: 1.4.3, text_padding_v143.h). */
+#endif
     uint64_t page_end = (m->text_end + 0x3fff) & ~0x3fffULL;
+#if defined(GAME_ALC)
+    if (stub_off < m->text_end || stub_off + ASPECT_STUB * nsite > page_end) runtime_fail("aspect patch: no room in main's text padding");
+    if (vert && (vert_off < m->text_end || vert_off + ASPECT_VSTUB * ncam > page_end)) runtime_fail("aspect patch: no room for the Vert+ stubs");
+#else
 #define ASPECT_ROOM(at, len) (((at) >= m->text_end && (at) + (len) <= page_end) || ((at) >= m->file_size && (at) + (len) <= data_off))
     if (!ASPECT_ROOM(stub_off, ASPECT_STUB * nsite)) runtime_fail("aspect patch: no room for the stubs");
     if (vert && !ASPECT_ROOM(vert_off, ASPECT_VSTUB * ncam)) runtime_fail("aspect patch: no room for the Vert+ stubs");
 #undef ASPECT_ROOM
+#endif
     if (data_off + ASPECT_ATANF_SLOT + 8 > m->size) runtime_fail("aspect patch: no data page after main");
     for (unsigned i = 0; i < ASPECT_STUB * nsite; i++) if (m->base[stub_off + i]) runtime_fail("aspect patch: text padding in use");
     for (unsigned i = 0; vert && i < ASPECT_VSTUB * ncam; i++) if (m->base[vert_off + i]) runtime_fail("aspect patch: text padding for Vert+ in use");
@@ -203,7 +223,11 @@ static inline void aspect_install(Module *m, const char *version, const uint64_t
             if (j < 0) fprintf(stderr, "[totk] aspect patch: camera site +%#llx is not the expected setFovy, no Vert+ there\n", (unsigned long long)sites[i]);
             else {
                 uint64_t fs = sites[i] - 64 + 4 * (uint64_t)j, vs = vert_off + ASPECT_VSTUB * i;
+#if defined(GAME_ALC)
+                uint32_t vcode[74], vjump = aspect_b(fs, vs);
+#else
                 uint32_t vcode[76], vjump = aspect_b(fs, vs);
+#endif
                 const char *verr = aspect_vstub(before[j], vs, fs, data_off, vcode);
                 if (verr || !vjump) runtime_fail(verr ? verr : "aspect patch: branch out of range");
                 memcpy(m->base + vs, vcode, sizeof vcode);
@@ -224,8 +248,13 @@ static inline void aspect_install(Module *m, const char *version, const uint64_t
     if (g_aspect_vert) atomic_store(g_aspect_vert, 0);
     g_aspect_named = req > 0;
     g_aspect_wide = req > 0 ? (float)req : (float)ASPECT_WIDE;
+#if defined(GAME_ALC)
+    atomic_store(&g_aspect_step, req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
+    aspect_apply();
+#else
     atomic_store(&g_aspect_step, atomic_load(&g_aspect_fit_wanted) ? ASPECT_STEP_FIT : req > 0 ? ASPECT_STEP_WIDE : ASPECT_STEP_GAME);
     aspect_apply();   /* FIT: the drawable frontend.m reported before main was loaded */
+#endif
     char start[48]; if (g_aspect_named) snprintf(start, sizeof start, "%.4f (TOTK_ASPECT)", g_aspect_wide); else snprintf(start, sizeof start, "16:9");
     fprintf(stderr, "[totk] %s aspect ratio: the settings panel picks 16:9 / 16:10 / 21:9 / 32:9, starts at %s; %u site(s), %s, stubs +%#llx\n",
             version, start, nsite,

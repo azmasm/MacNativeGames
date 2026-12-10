@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 GAMES = ROOT / 'games'
 FAMILY = {'GAME_BOTW', 'GAME_TOTK', 'GAME_NS2'}   # games/totk's builds set these themselves
+C_FAMILY = {'.c', '.h', '.m', '.mm', '.S', '.s', '.inc', '.metal', '.cpp', '.hpp'}   # what the preprocessor reads
 
 
 @functools.lru_cache(maxsize=None)
@@ -48,6 +49,8 @@ def game_text(path):
     """A file's text as it is compiled: a game's file (games/<game>/...) as that game compiles it; a file of shared/ as
     the games without a branch of their own in it compile it (every game's identity macro undefined); any other as it is."""
     path = Path(path).absolute()
+    if path.suffix not in C_FAMILY:
+        return path.read_text()
     for top, game in ((GAMES, True), (ROOT / 'shared', False)):
         try:
             rel = path.relative_to(top)

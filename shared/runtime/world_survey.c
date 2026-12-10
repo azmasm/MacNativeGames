@@ -1,4 +1,6 @@
 #include "world_survey.h"
+#if defined(GAME_ALC) || defined(GAME_DREAD)
+#else
 #if defined(GAME_ACNH)
 #include <stdio.h>
 #include <string.h>
@@ -8,7 +10,13 @@
 #include <stdlib.h>
 #include <mach/mach.h>
 #endif
+#endif
 
+#if defined(GAME_ALC)
+/* The TotK world survey reads TotK's actor and scene structures; Astral Chain has none of them. Commands are refused. */
+#elif defined(GAME_DREAD)
+/* The TotK world survey reads TotK's actor and scene structures; Metroid Dread has none of them. Commands are refused. */
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 /* The TotK world survey reads TotK's actor and scene structures; Kirby has none of them. One Kirby diagnostic instead:
    "memdump <path>" writes main's writable data and bss (main+data_off .. main+size) to <path>, so two dumps can be
@@ -16,8 +24,13 @@
 #else
 /* The TotK world survey reads TotK's actor and scene structures; Bayonetta 3 has none of them. Commands are refused. */
 #endif
+#endif
 _Atomic int runtime_survey_pending;
 const int32_t runtime_survey_sync[2] = {0, -1};   /* read by hle_nvn.c only while a survey is pending, which never happens here */
+#if defined(GAME_ALC) || defined(GAME_DREAD)
+void runtime_survey_init(Module *main_module) { (void)main_module; }
+int runtime_survey_command(const char *line) { (void)line; return 0; }
+#else
 #if defined(GAME_ACNH)
 static Module *survey_main;
 uint64_t dm_nvn_frame_count(void);
@@ -135,7 +148,10 @@ int runtime_survey_command(const char *line) {
 void runtime_survey_init(Module *main_module) { (void)main_module; }
 int runtime_survey_command(const char *line) { (void)line; return 0; }
 #endif
+#endif
 void runtime_survey_tick(uint64_t frame) { (void)frame; }
+#if defined(GAME_ALC) || defined(GAME_DREAD)
+#else
 #if defined(GAME_KIRBY)
 /* Diagnostic KIRBY_SNAP=<lo>-<hi>:<dir>: at each present of frames lo..hi, dump 0xa0000 bytes of the render system
    object ([[[main+0xa61e58]+8]+8]+0xac8) to <dir>/s<frame>.bin, frame-synchronous. */
@@ -161,5 +177,6 @@ void runtime_kirby_snapshot(uint64_t frame) {
     }
     fclose(f);
 }
+#endif
 #endif
 void runtime_survey_cancel_user(void) {}

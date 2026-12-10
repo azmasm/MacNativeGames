@@ -4,6 +4,8 @@
 #import <Metal/Metal.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(GAME_EOW)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #include <errno.h>
 #include <stdlib.h>
@@ -15,6 +17,7 @@
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 #include <errno.h>
 #include <stdlib.h>
+#endif
 #endif
 #endif
 #endif
@@ -45,6 +48,9 @@ static int refl_rw(NSDictionary *b) {
 }
 int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
     memset(o, 0, sizeof *o);
+#if defined(GAME_EOW)
+    #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
     #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
 #else
@@ -58,6 +64,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
 #endif
 #endif
 #endif
+#endif
     if (![j[@"route"] isEqual:@"B"]) FAIL("不是 B 反射（route ≠ B；A 路线 / PC 链反射已退役）");
     {   // Switch 原版翻译：种类与 NVN 槽号已由 dmsh_build.py 从 MSL 成员名解出 | Translated original Switch shaders: kind and NVN slot number are already parsed from the MSL member names by dmsh_build.py
         NSArray *bs = j[@"bindings"];
@@ -68,6 +75,24 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             NSString *k = b[@"kind"]; nvn_rbind *r = &o->b[o->nb];
             id rg = b[@"reg"]; int reg = [rg isKindOfClass:[NSNumber class]] ? [rg intValue] : -1, aid = [b[@"arg_id"] intValue];
             r->aid = (uint16_t)aid; r->reg = reg < 0 ? 0 : (uint16_t)reg;
+#if defined(GAME_EOW)
+            /* Echoes of Wisdom (compute 6f999f70…): a size query (get_width / get_height only) on texture handle 0x48, which
+               is the shader's own image cp_i_cb2_48_ (driver bank 2, offset 0x48). The translator finds no texture slot
+               for it (reg null). Such a cp_t_tcb_<h> is bound as that image (same Metal texture), and its sampler as
+               sampler 0, which a size query never uses. Any other slotless binding still fails below. */
+            if (reg < 0 && [b[@"msl_name"] hasPrefix:@"cp_t_tcb_"] && ([b[@"kind"] isEqual:@"tex"] || [b[@"kind"] isEqual:@"samp_tex"])) {
+                NSString *h = [b[@"msl_name"] substringFromIndex:9];
+                if ([h hasSuffix:@"Smplr"]) h = [h substringToIndex:h.length - 5];
+                NSString *img = [NSString stringWithFormat:@"cp_i_cb2_%@_", h];
+                for (NSDictionary *c in bs) if ([c[@"kind"] isEqual:@"img"] && [c[@"msl_name"] isEqual:img] && [c[@"reg"] isKindOfClass:[NSNumber class]]) {
+                    if ([b[@"kind"] isEqual:@"tex"]) {
+                        r->kind = NVN_RB_IMG; r->reg = (uint16_t)[c[@"reg"] intValue]; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); r->rw = 0;
+                        fprintf(stderr, "[nvn-refl] %s: slotless texture bound as image %s (reg %d), size query\n", [j[@"key"] UTF8String], img.UTF8String, r->reg);
+                    } else { r->kind = NVN_RB_SAMPT; r->reg = 0; }
+                    o->nb++; goto next_binding;
+                }
+            }
+#endif
             if ([k isEqualToString:@"cbuf"]) r->kind = NVN_RB_CBUF;
             else if ([k isEqualToString:@"samp"]) r->kind = NVN_RB_SAMP;
             else if ([k isEqualToString:@"samp_tex"]) r->kind = NVN_RB_SAMPT;
@@ -81,6 +106,8 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             else if ([k isEqualToString:@"c1"]) r->kind = NVN_RB_C1;
             else if ([k isEqualToString:@"drvcb"]) r->kind = [b[@"bank"] intValue] == 2 ? NVN_RB_DRV2 : NVN_RB_DRV0;
             else FAIL("B 绑定种类 %s 未实现（%s）", k.UTF8String, [b[@"msl_name"] UTF8String]);
+#if defined(GAME_EOW)
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
             /* A combined handle in a user constant buffer has no fixed NVN texture register. Maxwell c3..c16
                are NVN user uniform slots 0..13; the name's hexadecimal offset is in 32-bit words. */
@@ -176,19 +203,30 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
 #endif
 #endif
 #endif
+#endif
             if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU) && reg < 0)
                 FAIL("B 绑定 %s 没解出槽号", [b[@"msl_name"] UTF8String]);
             o->nb++;
+#if defined(GAME_EOW)
+            next_binding:;
+#endif
         }
         NSDictionary *dr = j[@"drv_reads"];
         if ([dr isKindOfClass:[NSDictionary class]]) { o->drv_read[0] = dr[@"0"] != nil; o->drv_read[2] = dr[@"2"] != nil; }
         NSArray *uf = j[@"drv_unfillable"];
+#if defined(GAME_EOW)
+        if ([uf isKindOfClass:[NSArray class]] && uf.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         if ([uf isKindOfClass:[NSArray class]] && uf.count) fprintf(stderr, "[totk] warning: unfillable driver cb words (read as 0): %s\n", [[uf componentsJoinedByString:@" "] UTF8String]);
 #else
         if ([uf isKindOfClass:[NSArray class]] && uf.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
 #endif
+#endif
         NSString *c1 = j[@"c1"];
+#if defined(GAME_EOW)
+        if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
+#else
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
         if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
 #else
@@ -202,6 +240,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         if (c1.length && !(o->c1 = malloc(c1.length / 2))) FAIL("c1 的 %lu 字节分配失败", (unsigned long)c1.length / 2);
 #else
         if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
+#endif
 #endif
 #endif
 #endif

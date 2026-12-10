@@ -34,6 +34,24 @@ void runtime_memory_probe(void){
  check(runtime_module_permission(relro+4096,4096,3)==0xd401,"RELRO locked reprotection rejected");
  check(runtime_module_query(relro+4096,&mb,&ms,&state,&perm,&attr)&&perm==1&&attr==16&&ms==4096,"RELRO locked query");
  uint64_t r[31]={0};r[1]=14;call(0x29,r);uint64_t dst=r[1]+0x13000;
+#if defined(GAME_XCX)
+ /* XCX supplies an 8 KiB static thread stack in writable module data.
+    Read-only/locked data and executable pages must remain ineligible. */
+ uint64_t data=relro+0xc000;
+ check(runtime_module_query(data,&mb,&ms,&state,&perm,&attr)&&state==4&&perm==3&&!attr&&data-mb<=ms&&0x8000<=ms-(data-mb),"probe module stack source");
+ uint8_t saved[0x8000];memcpy(saved,(void *)(uintptr_t)data,sizeof saved);
+ for(unsigned pass=0;pass<2;pass++){
+  uint64_t n=pass?0x8000:0x2000;memset((void *)(uintptr_t)data,0x62,n);
+  r[0]=dst;r[1]=data;r[2]=n;call(4,r);check(!r[0],"map writable module stack");
+  for(uint64_t i=0;i<n;i++)check(((uint8_t *)(uintptr_t)dst)[i]==0x62,"module stack copy");
+  memset((void *)(uintptr_t)dst,0x47,n);
+  r[0]=dst;r[1]=data;r[2]=n;call(5,r);check(!r[0],"unmap writable module stack");
+  for(uint64_t i=0;i<n;i++)check(((uint8_t *)(uintptr_t)data)[i]==0x47,"module stack copyback");
+ }
+ memcpy((void *)(uintptr_t)data,saved,sizeof saved);
+ r[0]=dst;r[1]=relro+4096;r[2]=4096;call(4,r);check(r[0]!=0,"reject locked read-only module stack");
+ r[0]=dst;r[1]=(uintptr_t)runtime_module_base("main");r[2]=4096;call(4,r);check(r[0]!=0,"reject executable module stack");
+#endif
  r[1]=0x200000;call(1,r);check(!r[0],"probe heap");uint8_t *src=(void *)(uintptr_t)(r[1]+0x13000);
  {
   unsigned char object[0x100]={0};
@@ -78,5 +96,34 @@ void runtime_memory_probe(void){
  r[1]=7;call(0x29,r);check(r[1]==used,"recovered physical map accounting");
  r[0]=alias+4096;r[1]=4096;call(0x2d,r);check(!r[0],"alias free tail");
  r[0]=alias;r[1]=8192;call(0x2d,r);check(!r[0],"alias complete unmap covering free hole");
+#if defined(GAME_XCX)
+ puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 8/32 KiB writable-module and 64 KiB heap stack move/copyback, text/RELRO rejection, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
+#else
  puts("{\"status\":\"pass\",\"scope\":\"RELRO host and logical permissions, permanent permission locks and invalid requests; 64 KiB stack move/copyback, alias neighbor preservation and zero-fill remap, logical states, duplicate map/unmap rejection; host protection remains 16 KiB granular\"}");
+#endif
 }
+#if defined(GAME_XCX)
+
+/* XCX needs a real 60-GiB virtual reservation, but commits only sparse pages.
+   Exercise the production SVC and IPC address paths, not a size-report stub. */
+void runtime_address_probe(void){
+ runtime_thread_init();svc_thread_main_init();
+ uint64_t r[31]={0};r[1]=2;call(0x29,r);uint64_t base=r[1];
+ r[1]=3;call(0x29,r);uint64_t size=r[1];
+ check(size>=(60ULL<<30),"XCX requires at least 60 GiB of real alias VA");
+ r[1]=12;call(0x29,r);uint64_t aslr=r[1];
+ r[1]=13;call(0x29,r);check(aslr<=base&&base-aslr<=r[1]&&size<=r[1]-(base-aslr),"ASLR range contains full alias region");
+ uint64_t addresses[]={base,base+(60ULL<<30)-0x4000};
+ for(unsigned i=0;i<2;i++){
+  uint64_t a=addresses[i];runtime_ipc_address_probe(a+0x123);
+  r[0]=a;r[1]=0x4000;call(0x2c,r);check(!r[0],"sparse alias commit");
+  memset((void *)(uintptr_t)a,0x31+i,0x4000);
+  struct{uint64_t base,size;uint32_t state,attr,perm,ipc,device,pad;} info;
+  r[0]=(uintptr_t)&info;r[2]=a;call(6,r);
+  check(info.base<=a&&info.size>a-info.base&&info.state==5&&info.perm==3,"sparse alias query");
+ }
+ check(*(unsigned char *)(uintptr_t)addresses[0]==0x31,"far commit preserves first alias page");
+ for(unsigned i=0;i<2;i++){r[0]=addresses[i];r[1]=0x4000;call(0x2d,r);check(!r[0],"sparse alias release");}
+ printf("{\"status\":\"pass\",\"scope\":\"real 60 GiB VA, sparse first/last pages, ASLR bounds, full-width HIPC addresses\",\"alias_base\":\"%llx\",\"alias_bytes\":%llu}\n",(unsigned long long)base,(unsigned long long)size);
+}
+#endif

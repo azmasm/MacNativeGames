@@ -2,6 +2,15 @@
 #pragma once
 #include "audio_renderer.h"
 #include "ipc.h"
+#if defined(GAME_DREAD)
+
+/* A voice reaching the end of an end-of-stream buffer plays on into the next queued one in the same frame, as the DSP
+   does (Ryujinx; games/mkw/runtime/audio_mixer.h AUDIO_EOS_PLAYS_ON, Breath of the Wild 2b6fb60). Metroid Dread marks
+   every buffer of its streamed music and movie audio end of stream (14,336 samples at 44.1 kHz) with three more queued:
+   stopping for the rest of the frame left a gap of up to 5 ms every 325 ms, the tick in the movie and the music
+   (2026-11-13). audio_renderer.c advance_voice and the mixer's walk follow it alike. */
+#define AUDIO_EOS_PLAYS_ON 1
+#endif
 #include <pthread.h>
 
 typedef struct {
@@ -15,10 +24,20 @@ typedef struct {
     uint64_t played; uint32_t consumed, drops;
     struct { int16_t history[2]; int32_t buffer; uint64_t at; } adpcm;   /* DSP-ADPCM decode cursor (buffer slot, next sample) and history */
     float biquad_state[2][6][2];   /* filter, channel, transposed direct-form II delays */
+#if defined(GAME_DREAD)
+#elif defined(GAME_EOW)
+    /* Volume ramps and depop (audio_mixer.c), as the Switch's renderer: volume and mix volumes move linearly from the
+       last frame's values across each frame, and a voice that stops or runs out leaves its last sample decaying into
+       the mix it fed instead of a step to zero. */
+    uint8_t ramp_valid; float prev_volume, prev_mix[6][24];
+    float tail[6]; int32_t tail_mix; float tail_vol[6][24];
+    float diag_last[6]; uint32_t diag_index; uint64_t diag_offset;   /* TOTK_AUDIO_STEP_TRACE */
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     /* Volume ramps and depop, as the DSP does them (audio_mixer.c, voice_ramp_mix): the volume the last frame ended at,
        whether the voice was playing in the last frame, and the last sample it added to each buffer of its mix. */
     float prev_volume; uint8_t ramp_ready, was_started, fade_in; float last[6][24];   /* fade_in: a new voice that starts over a kept tail ramps up from 0 */
+#endif
 #endif
 } ServerVoice;
 
@@ -42,8 +61,11 @@ void audio_mixer_effect_result(AudioRenderer *r, int id, void *output, unsigned 
 uint32_t audio_mixer_sink_written(AudioRenderer *r, int id);
 void audio_mixer_render(AudioRenderer *r, double seconds);   /* called with r->lock held, after audio_voices_prepare, before voices advance */
 void audio_voices_prepare(AudioRenderer *r);                 /* audio_renderer.c: each render frame's voice state changes (flush, stop, start) */
+#if defined(GAME_DREAD) || defined(GAME_EOW)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 int audio_mixer_voice_release(AudioRenderer *r, ServerVoice *v);   /* queues the tail of a stopped or paused voice before audio_renderer.c resets it; 1 if it did */
+#endif
 #endif
 int audio_buffer_empty(const AudrenWaveBuffer *b);           /* no samples to decode: played as soon as it is reached */
 void audio_device_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs);
