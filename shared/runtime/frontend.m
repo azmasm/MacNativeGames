@@ -409,12 +409,19 @@ static int awakeHeld;
 static void front_update_awake(void){
  int want=!window_closing&&atomic_load(&windowVisible)==1&&atomic_load(&focused)&&!window.miniaturized;
  if(want==awakeHeld)return;
+#if defined(GAME_ODYSSEY)
+ if(want){if(IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,kIOPMAssertionLevelOn,CFSTR("Super Mario Odyssey is being played"),&awakeAssertion)!=kIOReturnSuccess){fprintf(stderr,"[totk] 【红】display-sleep assertion could not be created\n");return;}}
+#else
  if(want){if(IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,kIOPMAssertionLevelOn,CFSTR(GAME_NAME " is being played"),&awakeAssertion)!=kIOReturnSuccess){fprintf(stderr,"[totk] 【红】display-sleep assertion could not be created\n");return;}}
+#endif
  else IOPMAssertionRelease(awakeAssertion);
  awakeHeld=want;fprintf(stderr,"[totk] display sleep %s (frame %llu)\n",want?"held off while the game is visible":"allowed again",(unsigned long long)dm_nvn_frame_count());
 }
 static TOTKWindowDelegate *windowDelegate;
 int runtime_front_window_visible(void){return atomic_load(&windowVisible);}
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+void runtime_front_request_close(void){dispatch_async(dispatch_get_main_queue(), ^{[window performClose:nil];});}
+#else
 /* Headless test runs (TOTK_HEADLESS) have no window to close: "close" (TOTK_INPUT_FILE), SIGTERM and SIGINT end the game
    here instead, after the GPU has finished what was submitted (up to 10 s; mtl_quiesce), never by a kill in the middle of
    GPU work (2026-11-22: runs killed mid-frame left the GPU busy and its memory held after the process was gone). */
@@ -439,6 +446,7 @@ void runtime_front_request_close(void){
  if(getenv("TOTK_HEADLESS")){pthread_t t;if(!pthread_create(&t,NULL,headless_close,NULL))pthread_detach(t);return;}
  dispatch_async(dispatch_get_main_queue(), ^{[window performClose:nil];});
 }
+#endif
 /* The data folder is the parent of TOTK_PROFILE_DIR: "Odyssey Data" for the app, whose launcher writes last-run.log there;
    a probe's save copy for agent runs, where there is no log and Show Log is disabled. */
 static NSURL *front_data_folder(void){const char *p=getenv("TOTK_PROFILE_DIR");return p&&*p?[[NSURL fileURLWithPath:@(p)] URLByDeletingLastPathComponent]:nil;}
@@ -462,9 +470,17 @@ static void front_install_menu(void){
  menu_item(appMenu,TOTK_UI("显示日志","Show Log"),@selector(showLog:),@"",0,menuTarget);
  menu_item(appMenu,TOTK_UI("打开数据文件夹","Open Data Folder"),@selector(openDataFolder:),@"",0,menuTarget);
  [appMenu addItem:NSMenuItem.separatorItem];
+#if defined(GAME_ODYSSEY)
+ menu_item(appMenu,TOTK_UI("隐藏 Super Mario Odyssey","Hide Super Mario Odyssey"),@selector(hide:),@"h",NSEventModifierFlagCommand,NSApp);
+#else
  menu_item(appMenu,TOTK_UI("隐藏 " GAME_NAME,"Hide " GAME_NAME),@selector(hide:),@"h",NSEventModifierFlagCommand,NSApp);
+#endif
  [appMenu addItem:NSMenuItem.separatorItem];
+#if defined(GAME_ODYSSEY)
+ menu_item(appMenu,TOTK_UI("退出 Super Mario Odyssey","Quit Super Mario Odyssey"),@selector(performClose:),@"q",NSEventModifierFlagCommand,window);
+#else
  menu_item(appMenu,TOTK_UI("退出 " GAME_NAME,"Quit " GAME_NAME),@selector(performClose:),@"q",NSEventModifierFlagCommand,window);
+#endif
  NSMenuItem *windowItem=[NSMenuItem new];windowItem.submenu=windowMenu;[menu addItem:windowItem];
  menu_item(windowMenu,TOTK_UI("最小化","Minimize"),@selector(performMiniaturize:),@"m",NSEventModifierFlagCommand,window);
  menu_item(windowMenu,TOTK_UI("进入 / 退出全屏","Toggle Full Screen"),@selector(toggleFullScreen:),@"f",NSEventModifierFlagCommand|NSEventModifierFlagControl,window);
@@ -475,7 +491,16 @@ void runtime_front_run(void(*callback)(void)){
  @autoreleasepool{
   bootStartNS=runtime_now_ns();
   {const char *commit=getenv("TOTK_SOURCE_COMMIT");fprintf(stderr,"[totk] built from commit %s\n",commit&&*commit?commit:"(not recorded)");}
+#if defined(GAME_MK8DX)
+  [NSApplication sharedApplication];
+  /* TOTK_WINDOW_FLOAT=1, as Tears of the Kingdom's front end: an accessory app (no Dock icon), the only kind whose window
+     macOS shows over another app's full screen Space; a regular app's floating window stays covered there. Both race runs
+     of 2026-12-09 night (seed-in-place-2, -3) had the window covered while the user worked full screen, and its present
+     fell back to taking drawables itself (20 ms frames on the 100 Hz screen) for the race. */
+  {const char *e=getenv("TOTK_WINDOW_FLOAT");[NSApp setActivationPolicy:e&&!strcmp(e,"1")?NSApplicationActivationPolicyAccessory:NSApplicationActivationPolicyRegular];}
+#else
   [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+#endif
   runtime_mouse_set_hook(front_mouse_update);
   runtime_gamepad_start();
   /* Default window: the docked output size, 1920x1080, scaled down (16:9 kept) when the screen's visible area is smaller. */
@@ -488,21 +513,39 @@ void runtime_front_run(void(*callback)(void)){
   CGFloat k=fmin(1,fmin(vis.size.width/ww,(vis.size.height-28)/wh));ww=floor(ww*k);wh=floor(wh*k);
   window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,ww,wh) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
   window.releasedWhenClosed=NO;   /* a close that waits for a save (windowWillClose) must not free the window the static pointer still holds */
+#if defined(GAME_MK8DX)
+  /* TOTK_WINDOW_FLOAT=1 (test scripts only, as in Tears of the Kingdom's front end): the window floats above the user's other
+     windows and on every Space, in the screen's top-right corner. A covered window gets no presents, so a test's frames on
+     screen say nothing: both race runs of 9 December (second-start-2, third-start-1) were covered from start to end. */
+  {const char *e=getenv("TOTK_WINDOW_FLOAT");if(e&&!strcmp(e,"1")){window.level=NSFloatingWindowLevel;window.collectionBehavior|=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;}}   /* also over another app in full screen */
+#endif
   /* An agent's test game (TOTK_SLOT_OWNER other than user) says so in its title: it plays a save copy and its script closes it. */
   const char *owner=getenv("TOTK_SLOT_OWNER"),*purpose=getenv("TOTK_SLOT_PURPOSE");
   /* the update the app was built from (the app launcher sets it; 1.3.0 and 1.4.1 share their executables) */
   const char *version=getenv("ODYSSEY_GAME_VERSION");if(!version||!*version)version=TOTK_GAME_VERSION;
+#if defined(GAME_ODYSSEY)
+  window.title=owner&&*owner&&strcmp(owner,"user")?[NSString stringWithFormat:@(TOTK_UI("测试局（%s）Ver. %s：%s — 存档副本，进度不会存进你的存档，脚本会自己关闭","Test session (%s) Ver. %s: %s — save copy, progress is not saved to your save, the script closes it")),owner,version,purpose&&*purpose?purpose:TOTK_UI("代理测试","agent test")]:[NSString stringWithFormat:@"Super Mario Odyssey Mac — Ver. %s",version];
+#else
   window.title=owner&&*owner&&strcmp(owner,"user")?[NSString stringWithFormat:@(TOTK_UI("测试局（%s）Ver. %s：%s — 存档副本，进度不会存进你的存档，脚本会自己关闭","Test session (%s) Ver. %s: %s — save copy, progress is not saved to your save, the script closes it")),owner,version,purpose&&*purpose?purpose:TOTK_UI("代理测试","agent test")]:[NSString stringWithFormat:@GAME_NAME " Mac — Ver. %s",version];
+#endif
   windowDelegate=[TOTKWindowDelegate new];window.delegate=windowDelegate;
   [NSNotificationCenter.defaultCenter addObserver:windowDelegate selector:@selector(screenParametersChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
   front_install_menu();
+#if defined(GAME_MK8DX)
+  if(window.level!=NSFloatingWindowLevel)window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary;   /* a floating test window is an auxiliary one */
+#else
   window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary;
+#endif
   window.contentView=[[TOTKInputView alloc] initWithFrame:NSMakeRect(0,0,ww,wh)];
   metalLayer=[CAMetalLayer layer];metalLayer.device=MTLCreateSystemDefaultDevice();metalLayer.pixelFormat=MTLPixelFormatBGRA8Unorm;metalLayer.drawableSize=CGSizeMake(ww,wh);runtime_aspect_view(ww,wh);
   metalLayer.framebufferOnly=NO;window.contentView.wantsLayer=YES;window.contentView.layer=metalLayer;
   bootOverlay=[[NSView alloc] initWithFrame:window.contentView.bounds];bootOverlay.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
   bootOverlay.wantsLayer=YES;bootOverlay.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.035 green:0.075 blue:0.09 alpha:1].CGColor;
+#if defined(GAME_ODYSSEY)
+  bootStage=[NSTextField labelWithString:@(TOTK_UI("正在启动 Super Mario Odyssey","Starting Super Mario Odyssey"))];
+#else
   bootStage=[NSTextField labelWithString:@(TOTK_UI("正在启动 " GAME_NAME,"Starting " GAME_NAME))];
+#endif
   bootStage.font=[NSFont systemFontOfSize:25 weight:NSFontWeightSemibold];bootStage.textColor=NSColor.whiteColor;
   bootStage.alignment=NSTextAlignmentCenter;bootStage.frame=NSMakeRect(0,wh/2+20,ww,40);bootStage.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin|NSViewMaxYMargin;
   bootDetail=[NSTextField labelWithString:@(TOTK_UI("正在准备游戏环境","Preparing the game environment"))];
@@ -524,14 +567,26 @@ void runtime_front_run(void(*callback)(void)){
   /* The settings panel's FPS graph switch, kept in fps-graph.txt next to controls.txt ("on" / "off", default off). */
   {char word[16];if(runtime_setting_word("fps-graph.txt",word,sizeof word))fpsGraphEnabled=!strncmp(word,"on",2);}
   TOTKFpsGraph *graph=[[TOTKFpsGraph alloc] initWithFrame:NSZeroRect];[box addSubview:graph];fpsGraphBox=graph;[graph setEnabled:fpsGraphEnabled];[box refresh];
+#if defined(GAME_MK8DX)
+  [window makeFirstResponder:window.contentView];[window center];
+  if(window.level==NSFloatingWindowLevel){NSRect f=window.frame;[window setFrameOrigin:NSMakePoint(NSMaxX(vis)-f.size.width,NSMaxY(vis)-f.size.height)];}   /* TOTK_WINDOW_FLOAT: top-right corner */
+  front_sync_drawable();
+#else
   [window makeFirstResponder:window.contentView];[window center];front_sync_drawable();
+#endif
   if(assume_focus()){[window orderFrontRegardless];}else{[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}   /* in front of other apps' windows, keyboard left alone */
+#if defined(GAME_ODYSSEY)
+  mng_active_start(@"odyssey", mng_active_version());
+#elif defined(GAME_MK8DX)
+  mng_active_start(@"mk8dx", mng_active_version());
+#else
 #if defined(GAME_P5R)
   mng_active_start(@"p5r", mng_active_version());
 #elif defined(GAME_W3)
   mng_active_start(@"w3", mng_active_version());
 #else
   mng_active_start(@"aocx", mng_active_version());
+#endif
 #endif
   totk_board_start();   /* the leaderboard's rounds (board_upload.h): nothing is sent unless the player turned 我要上榜 on */
 #if defined(TOTK_SCREENSHOT_WINDOW)
@@ -595,6 +650,9 @@ int runtime_front_text_input(const RuntimeTextRequest *req,char *out,size_t out_
 }
 static int viReady;
 static unsigned displayIdentity,layerIdentity;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+static void vi_initialize(void){if(!metalLayer)runtime_fail("VI requires native macOS window");viReady=1;fprintf(stderr,"[totk] native VI display initialized\n");}
+#else
 /* TOTK_HEADLESS (test runs without a window: the game boots on the main thread, loader.c): the picture goes to a layer that
    is in no window, the game's own 1920x1080, so screenshots ("shot", TOTK_INPUT_FILE) and the frame timing still work and
    nothing is drawn on the screen (WindowServer is left alone). */
@@ -606,6 +664,7 @@ static void headless_layer(void){
  headless_close_setup();
 }
 static void vi_initialize(void){headless_layer();if(!metalLayer)runtime_fail("VI requires native macOS window");viReady=1;fprintf(stderr,"[totk] native VI display initialized\n");}
+#endif
 static uint32_t vi_open(void **out){if(!viReady||!out)return 0xf601;*out=&displayIdentity;return 0;}
 static uint32_t vi_layer(void **out,void *display){if(!out||display!=&displayIdentity)return 0xf601;*out=&layerIdentity;return 0;}
 static uint32_t vi_window(void **out,void *layer){if(!out||layer!=&layerIdentity)return 0xf601;*out=front_metal_layer();return 0;}
@@ -613,6 +672,11 @@ static uint32_t vi_vsync(void *ev,void *display){
  if(!ev||display!=&displayIdentity)return 0xf601;hle_bind_system_event(ev,1);
  pthread_mutex_lock(&vsyncLock);if(vsyncCount>=16)runtime_fail("VI display event limit");vsyncEvents[vsyncCount++]=ev;pthread_mutex_unlock(&vsyncLock);return 0;
 }
+#if defined(GAME_ODYSSEY)
+#elif defined(GAME_MK8DX)
+/* As games/totk's: the layer's scaling mode (Mario Kart 8 Deluxe sets 2, FitToLayer, after CreateLayer); the window scales itself. */
+static uint32_t vi_scaling_mode(void *layer,int mode){if(layer!=&layerIdentity)return 0xf601;(void)mode;return 0;}
+#else
 /* Red Dead Redemption (SDK 15.3.2) creates its layer with a size (the 4-argument CreateLayer) and crops it; the window
    scales the game's picture itself, so the size and crop are logged, not applied (games/eow answers its crop the same). */
 static uint32_t vi_layer_sized(void **out,void *display,int w,int h){uint32_t r=vi_layer(out,display);fprintf(stderr,"[totk] VI layer %dx%d\n",w,h);return r;}
@@ -626,14 +690,22 @@ static void vi_close_display(void *display){if(display!=&displayIdentity)runtime
 static void vi_finalize(void){}
 /* As games/totk's: the layer's scaling mode (Mario Kart 8 Deluxe sets 2, FitToLayer, after CreateLayer); the window scales itself. */
 static uint32_t vi_scaling_mode(void *layer,int mode){if(layer!=&layerIdentity)return 0xf601;(void)mode;return 0;}
+#endif
 void *runtime_front_override(const char *name){
  static const struct{const char *name;void *fn;} entries[]={
+#if defined(GAME_ODYSSEY)
+#else
  {"_ZN2nn2vi19SetLayerScalingModeEPNS0_5LayerENS0_11ScalingModeE",vi_scaling_mode},
+#endif
  {"_ZN2nn2vi10InitializeEv",vi_initialize},{"_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE",vi_open},
  {"_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayE",vi_layer},{"_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE",vi_window},
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+ {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE",vi_vsync}};
+#else
  {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE",vi_vsync},
  {"_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayEii",vi_layer_sized},{"_ZN2nn2vi12SetLayerCropEPNS0_5LayerEiiii",vi_layer_crop},
  {"_ZN2nn2vi12DestroyLayerEPNS0_5LayerE",vi_destroy_layer},{"_ZN2nn2vi12CloseDisplayEPNS0_7DisplayE",vi_close_display},
  {"_ZN2nn2vi8FinalizeEv",vi_finalize}};
+#endif
  for(unsigned i=0;i<sizeof(entries)/sizeof(*entries);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;
 }

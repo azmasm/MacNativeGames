@@ -227,6 +227,14 @@ void runtime_fs_init(void) {
  need(file_count<1000000&&strings_offset==24+file_count*24&&strings_offset<index_size,"RomFS index layout");
  const char *previous=NULL;
  for(uint64_t i=0;i<file_count;i++){Entry e=entry(i);need(e.offset<=ROMFS_IMAGE_SIZE&&e.size<=ROMFS_IMAGE_SIZE-e.offset,"RomFS file bounds");need(e.name<index_size-strings_offset&&e.len>1&&e.len<=index_size-strings_offset-e.name,"RomFS name bounds");const char *name=entry_name(e);need(name[e.len-1]==0&&strlen(name)==e.len-1&&(!previous||strcmp(previous,name)<0),"RomFS sorted paths");previous=name;}
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+ /* TOTK_ROMFS_DATA: the folder of the image (romfs.bin or its parts) when it is not the index's: the phone keeps it in
+    Documents/GameData (the shared app's main.m, games/totk/ios/tools/install_device.py --game-data), as Tears of the
+    Kingdom's and Animal Crossing's runtime/romfs.c. */
+ const char *data=getenv("TOTK_ROMFS_DATA");if(!data||!*data)data=dir;
+ need(snprintf(path,sizeof(path),"%s/romfs.bin",data)<(int)sizeof(path),"RomFS image path");image_fd=open(path,O_RDONLY);
+ if(image_fd<0)open_chunks(data);
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
  /* TOTK_ROMFS_DATA: the folder of the image (romfs.bin or its parts) when it is not the index's: the phone keeps it in
     Documents/GameData (the shared app's main.m, games/totk/ios/tools/install_device.py --game-data), as Tears of the
@@ -237,6 +245,7 @@ void runtime_fs_init(void) {
 #else
  need(snprintf(path,sizeof(path),"%s/romfs.bin",dir)<(int)sizeof(path),"RomFS image path");image_fd=open(path,O_RDONLY);
  if(image_fd<0)open_chunks(dir);
+#endif
 #endif
  else need(fstat(image_fd,&st)==0&&(uint64_t)st.st_size==ROMFS_IMAGE_SIZE,"RomFS image size");
  verify_image(image_fd,dir);
@@ -259,6 +268,9 @@ static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
  if(*mount_name&&strcmp(name,mount_name))runtime_fail("second RomFS mount not implemented");strcpy(mount_name,name);return 0;
 }
 static unsigned mount_rom_name(const char *name) {return mount_rom(name,NULL,0);}   /* SDK 13 MountRom without a cache buffer (Bayonetta 3) */
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
+#else
 #if defined(GAME_P5R) || defined(GAME_W3)
 /* The cache MountRom gets. The host reads the image itself and needs none, but a game may take 0 as "no RomFS":
    Persona 5 Royal's app_config reader (main+0x10a335c) mounts app0 only when the size is not 0, and with 0 it read its
@@ -268,6 +280,7 @@ static unsigned mount_rom_name(const char *name) {return mount_rom(name,NULL,0);
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=ROMFS_MOUNT_CACHE_SIZE;return 0;}
 #else
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
+#endif
 #endif
 /* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
 static void fs_log(const char *what,const char *path){static int on=-1;static uint64_t t0;if(on<0){on=getenv("TOTK_FS_LOG")!=NULL;t0=runtime_now_ns();}if(on)fprintf(stderr,"[totk-fs] %8.3f %s %s\n",(runtime_now_ns()-t0)/1e9,what,path);}

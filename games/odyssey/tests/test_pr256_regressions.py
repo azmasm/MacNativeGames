@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 NVN = GAME / "third_party/d2r_gfx/gfx/nvn"
@@ -20,7 +22,7 @@ class OdysseyRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="odyssey-regression-") as folder:
             binary = Path(folder) / "probe"
             build = subprocess.run([
-                "xcrun", "clang", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra",
+                "xcrun", "clang", *game_define("odyssey"), "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra",
                 "-I" + str(GAME / "runtime"), "-I" + str(NVN / "include"),
                 "-Wl,-dead_strip", *flags, *map(str, sources), "-o", str(binary),
             ], capture_output=True, text=True, timeout=120)

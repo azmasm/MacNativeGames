@@ -4,9 +4,14 @@
 #import <Metal/Metal.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#include <errno.h>
+#include <stdlib.h>
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 #include <errno.h>
 #include <stdlib.h>
+#endif
 #endif
 
 // 哑贴图类型：与原 dummy_tex 同一套前缀判定（未绑贴图槽按 D3D 语义读出 0）
@@ -35,10 +40,14 @@ static int refl_rw(NSDictionary *b) {
 }
 int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
     memset(o, 0, sizeof *o);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
     #define FAIL(...) do { free(o->c1); o->c1 = NULL; o->c1_len = 0; o->has_c1 = 0; snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
 #else
     #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
+#endif
 #endif
     if (![j[@"route"] isEqual:@"B"]) FAIL("不是 B 反射（route ≠ B；A 路线 / PC 链反射已退役）");
     {   // Switch 原版翻译：种类与 NVN 槽号已由 dmsh_build.py 从 MSL 成员名解出 | Translated original Switch shaders: kind and NVN slot number are already parsed from the MSL member names by dmsh_build.py
@@ -63,6 +72,24 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             else if ([k isEqualToString:@"c1"]) r->kind = NVN_RB_C1;
             else if ([k isEqualToString:@"drvcb"]) r->kind = [b[@"bank"] intValue] == 2 ? NVN_RB_DRV2 : NVN_RB_DRV0;
             else FAIL("B 绑定种类 %s 未实现（%s）", k.UTF8String, [b[@"msl_name"] UTF8String]);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+            /* A combined handle in a user constant buffer has no fixed NVN texture register. Maxwell c3..c16
+               are NVN user uniform slots 0..13; the name's hexadecimal offset is in 32-bit words. */
+            if (reg < 0 && (r->kind == NVN_RB_TEX || r->kind == NVN_RB_SAMPT)) {
+                const char *name = [b[@"msl_name"] UTF8String], *at = name ? strstr(name, "_t_cb") : NULL;
+                if (at) {
+                    char *end; errno = 0;
+                    unsigned long bank = strtoul(at + 5, &end, 10);
+                    if (errno || end == at + 5 || *end != '_') FAIL("invalid uniform texture binding %s", name);
+                    const char *word_start = end + 1; unsigned long word = strtoul(word_start, &end, 16);
+                    const char *suffix = r->kind == NVN_RB_SAMPT ? "Smplr" : "";
+                    if (errno || end == word_start || strcmp(end, suffix) || bank < 3 || bank > 16 || word > 0x3fff)
+                        FAIL("uniform texture binding out of range or unsupported: %s", name);
+                    reg = (int)bank - 3; r->reg = (uint16_t)reg; r->off = (uint16_t)(word * 4);
+                    r->kind = r->kind == NVN_RB_TEX ? NVN_RB_TEXU : NVN_RB_SAMPU;
+                }
+            }
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R)
             /* A combined handle in a user constant buffer has no fixed NVN texture register. Maxwell c3..c16
                are NVN user uniform slots 0..13; the name's hexadecimal offset is in 32-bit words. */
@@ -120,6 +147,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
                 }
             }
 #endif
+#endif
             if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU) && reg < 0)
                 FAIL("B 绑定 %s 没解出槽号", [b[@"msl_name"] UTF8String]);
             o->nb++;
@@ -129,6 +157,9 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         NSArray *uf = j[@"drv_unfillable"];
         if ([uf isKindOfClass:[NSArray class]] && uf.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
         NSString *c1 = j[@"c1"];
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
         /* Up to the 64 KiB constant segment the runtime declares (nvn_mtl.m C1_DECL_SIZE; c1_len is 16-bit): Age of Calamity's
            shaders carry c1 segments beyond the 4 KB the array had (4,352 bytes in its first battle). */
@@ -136,6 +167,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         if (c1.length && !(o->c1 = malloc(c1.length / 2))) FAIL("c1 的 %lu 字节分配失败", (unsigned long)c1.length / 2);
 #else
         if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
+#endif
 #endif
         if (c1.length) { o->has_c1 = 1; o->c1_len = (uint16_t)(c1.length / 2); for (unsigned i = 0; i < o->c1_len; i++) o->c1[i] = (uint8_t)strtoul([[c1 substringWithRange:NSMakeRange(2 * i, 2)] UTF8String], NULL, 16); }
         for (NSDictionary *v in j[@"vertex_inputs"]) {   // [[attribute(n)]]：n 即 NVN 顶点属性号 | [[attribute(n)]]: n is the NVN vertex attribute number

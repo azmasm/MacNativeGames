@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 ROOT = GAME.parents[1]
@@ -27,7 +29,7 @@ class EchoesSettingsPanel(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith(("TOTK_", "EOW_", "BY3_", "DM_"))}
             env.update(SETTINGS_TEST_DIR=str(settings), TOTK_UI_LANG="en")
             exe = build / "panel"
-            command = ["xcrun", "clang", "-std=c11", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations",
+            command = ["xcrun", "clang", *game_define("eow"), "-std=c11", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations",
                        "-Wno-unused-function", "-I" + str(GFX / "include"), "-Wl,-undefined,dynamic_lookup", "-Wl,-dead_strip",
                        str(GAME / "tests/settings_panel/probe.m"), str(GAME / "runtime/hid_feedback.c"),
                        str(GFX / "fps_overlay.c"), str(GFX / "totk_mfx_up.m"),

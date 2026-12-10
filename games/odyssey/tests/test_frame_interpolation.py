@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 NVN = GAME / "third_party/d2r_gfx/gfx/nvn"
@@ -15,7 +17,7 @@ class FrameInterpolation(unittest.TestCase):
     def build_run(self, source, flags=()):
         with tempfile.TemporaryDirectory(prefix="odyssey-fi-") as folder:
             exe = Path(folder) / "probe"
-            r = subprocess.run(["xcrun", "clang", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+            r = subprocess.run(["xcrun", "clang", *game_define("odyssey"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                                 "-I" + str(NVN), *flags, str(source), "-o", str(exe)],
                                capture_output=True, text=True, timeout=120)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

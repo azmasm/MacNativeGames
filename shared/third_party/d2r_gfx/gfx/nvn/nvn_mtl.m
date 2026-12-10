@@ -22,6 +22,9 @@
 #include "../tex/nvn_deswizzle.h"
 #include "../tex/nvn_deswizzle_gpu.h"
 #include "totk_shader_rt.h"
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#include "totk_shader_contrib.h"   // totk_contrib_list_row (pso_contribute)
+#endif
 #include "totk_mfx.h"
 #include "odyssey_mfx.h"
 #include "totk_mfx_up.h"
@@ -536,6 +539,27 @@ void mtl_init(void) {
     g_dev = MTLCreateSystemDefaultDevice();
     if (!g_dev) MDIE("没有 Metal 设备");
     if (!g_dev.hasUnifiedMemory) MDIE("需要统一内存设备（零拷贝内存池）");
+#if defined(GAME_ODYSSEY)
+#if defined(GAME_ODYSSEY) && !TARGET_OS_IPHONE
+    /* Odyssey: ask the Metal compiler service for as many concurrent compile tasks as the device allows (macOS 13+), so
+       the warm-up, prefetch and prediction queues compile side by side instead of queuing. DM_MAX_CONCURRENT_COMPILE=0 off. */
+    { const char *e = getenv("DM_MAX_CONCURRENT_COMPILE");
+      if ((!e || atoi(e)) && [g_dev respondsToSelector:@selector(setShouldMaximizeConcurrentCompilation:)]) {
+          g_dev.shouldMaximizeConcurrentCompilation = YES;
+          MLOG("[shader] Metal concurrent compilation maximised: %lu tasks", (unsigned long)g_dev.maximumConcurrentCompilationTaskCount);
+      } }
+#endif
+#elif defined(GAME_MK8DX)
+#if (defined(GAME_ODYSSEY) || defined(GAME_MK8DX)) && !TARGET_OS_IPHONE
+    /* Odyssey: ask the Metal compiler service for as many concurrent compile tasks as the device allows (macOS 13+), so
+       the warm-up, prefetch and prediction queues compile side by side instead of queuing. DM_MAX_CONCURRENT_COMPILE=0 off. */
+    { const char *e = getenv("DM_MAX_CONCURRENT_COMPILE");
+      if ((!e || atoi(e)) && [g_dev respondsToSelector:@selector(setShouldMaximizeConcurrentCompilation:)]) {
+          g_dev.shouldMaximizeConcurrentCompilation = YES;
+          MLOG("[shader] Metal concurrent compilation maximised: %lu tasks", (unsigned long)g_dev.maximumConcurrentCompilationTaskCount);
+      } }
+#endif
+#else
 #if defined(GAME_P5R)
 #if (defined(GAME_ODYSSEY) || defined(GAME_MK8DX) || defined(GAME_RDR) || defined(GAME_P5R)) && !TARGET_OS_IPHONE
     /* Odyssey: ask the Metal compiler service for as many concurrent compile tasks as the device allows (macOS 13+), so
@@ -565,6 +589,7 @@ void mtl_init(void) {
           g_dev.shouldMaximizeConcurrentCompilation = YES;
           MLOG("[shader] Metal concurrent compilation maximised: %lu tasks", (unsigned long)g_dev.maximumConcurrentCompilationTaskCount);
       } }
+#endif
 #endif
 #endif
     g_q = [g_dev newCommandQueue];
@@ -1406,8 +1431,11 @@ static inline void enc_r_args(id<MTL4RenderCommandEncoder> e, MTLRenderStages s,
 static inline void enc_r_draw(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n) { if (rs_using(e)) rs_put((nvn_encode_packet){.op=RS_DRAW,.u={p,v,n}},1); else [e drawPrimitives:p vertexStart:v vertexCount:n]; }
 static inline void enc_r_draw_instanced(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n, NSUInteger i, NSUInteger b) { if (rs_using(e)) rs_put((nvn_encode_packet){.op=RS_INSTANCED,.u={p,v,n,i,b}},1); else [e drawPrimitives:p vertexStart:v vertexCount:n instanceCount:i baseInstance:b]; }
 static inline void enc_r_draw_indexed(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger n, MTLIndexType t, uint64_t gpu, NSUInteger len, NSUInteger i, NSInteger bv, NSUInteger bi) { if (rs_using(e)) rs_put((nvn_encode_packet){.op=RS_INDEXED,.u={p,n,t,gpu,len,i,(uint64_t)bv,bi}},1); else [e drawIndexedPrimitives:p indexCount:n indexType:t indexBuffer:gpu indexBufferLength:len instanceCount:i baseVertex:bv baseInstance:bi]; }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 #if defined(GAME_W3)
 static inline void enc_r_draw_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, uint64_t args) { if (rs_using(e)) rs_put((nvn_encode_packet){.op=RS_INDIRECT,.u={p,args}},1); else [e drawPrimitives:p indirectBuffer:args]; }   // tessellation (nvn_tess_rt.inc)
+#endif
 #endif
 static inline void enc_r_store(id<MTL4RenderCommandEncoder> e, int depth, MTLStoreAction action, NSUInteger index) { if (rs_using(e)) rs_put((nvn_encode_packet){.op=RS_STORE,.u={(uint64_t)depth,action,index}},0); else if (depth == 1) [e setDepthStoreAction:action]; else if (depth == 2) [e setStencilStoreAction:action]; else [e setColorStoreAction:action atIndex:index]; }
 static inline id<MTL4ComputeCommandEncoder> enc_c_begin(MTLComputePassDescriptor *d) { (void)d; blit_close(); rs_sync(); pt_mark(g_cb, 'C', nil); id<MTL4ComputeCommandEncoder> e = [g_cb computeCommandEncoder]; if (bar_start_on()) [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:bar_vis()]; [e setArgumentTable:g_ct]; return e; }
@@ -2209,12 +2237,17 @@ uint64_t mtl_sub_commit(void) {
 }
 
 uint64_t mtl_last_fence(void) { return g_fence; }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 /* A graceful end (Age of Calamity's headless test runs, runtime/frontend.m): wait up to timeout_ns for every submitted
    command buffer to complete, so the process does not leave GPU work behind (a run killed mid-frame left its GPU memory
    held and the GPU busy after the process was gone). 1 = the GPU caught up. */
 int mtl_quiesce(uint64_t timeout_ns) { return mtl_wait(g_fence, timeout_ns); }
+#endif
 int mtl_last_commit_error(void) { return atomic_load(&g_last_commit_error); }
 
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 /* Age of Calamity (2026-11-22): a GPU hang guard. A MacBook Air panicked three times while a test run waited on the GPU
    (WindowServer stuck in the GPU driver for 120 s: the game's work never completed, the submit thread waited for it
    forever). A wait for the GPU that sees no fence complete for TOTK_GPU_HANG_S seconds (default 10; 0 = wait forever, as
@@ -2244,7 +2277,10 @@ static void gpu_hang_stop(uint64_t fence, uint64_t done) {
         else MLOG("[gpu-hang] encoded #%u: draw vs %.16s fs %.16s count %u instances %u", k, e->a ? e->a : "-", e->b ? e->b : "-", e->x, e->y); }
     fflush(stderr); _exit(3);
 }
+#endif
 int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
     if (timeout_ns == UINT64_MAX && gpu_hang_s()) {   // waits for good: in slices, watching for progress
         uint64_t last = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE), still = 0;
         while (!mtl_wait(fence, 1000000000ull)) {
@@ -2254,6 +2290,7 @@ int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
         }
         return 1;
     }
+#endif
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
     dl.tv_sec += ns / 1000000000ull; dl.tv_nsec = ns % 1000000000ull;
@@ -2277,10 +2314,14 @@ void mtl_drain(void) { present_drop_for_suspend(); mtl_present_flush(); mtl_init
 // ================= 渲染回放 =================
 // ================= Render replay =================
 #include "../../host/front.h"
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+static int g_red_once[128];
+#else
 #if defined(GAME_W3)
 static int g_red_once[256];   // ids up to 255 (nvn_tess_rt.inc uses 190-199)
 #else
 static int g_red_once[128];
+#endif
 #endif
 #define RED_ONCE(k, ...) do { if (!g_red_once[k]++) MLOG("【红】" __VA_ARGS__); } while (0)
 
@@ -2625,6 +2666,9 @@ void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "deferred")) { extern void nvn_set_deferred_binds(int on); nvn_set_deferred_binds(v); return; }
     if (!strcmp(name, "framewait")) { extern void nvn_set_framewait(int on); nvn_set_framewait(v); return; }
     if (!strcmp(name, "uncapped_interval")) { extern void nvn_set_uncapped_interval(int on); nvn_set_uncapped_interval(v); return; }
+#if defined(GAME_MK8DX)
+    if (!strcmp(name, "own_clock")) { extern void nvn_set_own_clock(int on); nvn_set_own_clock(v); return; }
+#endif
     if (!strcmp(name, "occl_visible")) { atomic_store(&g_occl_vis, v); MLOG("[flag] occl_visible = %d", v); return; }
     if (!strcmp(name, "drvfill")) { atomic_store(&g_drvfill_on, v != 0); MLOG("[flag] drvfill = %d", v != 0); return; }
     if (!strcmp(name, "ubo_snapshot")) { (void)usnap_on(); atomic_store(&g_usnap_on, v != 0); MLOG("[flag] ubo_snapshot = %d", v != 0); return; }
@@ -3122,6 +3166,9 @@ static MTLTextureDescriptor *tex_desc(const tex_t *t, int packaged) {
     d.usage = MTLTextureUsageShaderRead | (fmt_compressed(t->d.format) || packaged ? 0 : MTLTextureUsageRenderTarget)
             | (t->d.flags & NVN_TEXTURE_FLAGS_IMAGE ? MTLTextureUsageShaderWrite : 0)   // 图像用途：着色器可写（计算核生成 3D 调色表等） | Image usage: shader-writable (compute kernels generating the 3D color lookup table, etc.)
             | (t->d.target == 8 && t->d.width <= 64 && !fmt_compressed(t->d.format) && !packaged ? MTLTextureUsageShaderWrite : 0)   // TOTK: small cube render targets: the cube-merge copy-out kernel writes them (nvn_cube_group.h)
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+            | (unp ? MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView : 0);
+#else
 #if defined(GAME_W3)
             | (unp ? MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView : 0)
             /* The Witcher 3: compute kernel f71bce7e writes four 1x1 R32F textures (its exposure values) as images although
@@ -3133,6 +3180,7 @@ static MTLTextureDescriptor *tex_desc(const tex_t *t, int packaged) {
             | ((t->d.target == 1 || t->d.target == 2 || t->d.target == 4) && !fmt_compressed(t->d.format) && !fmt_depth(t->d.format) && !packaged ? MTLTextureUsageShaderWrite : 0);
 #else
             | (unp ? MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView : 0);
+#endif
 #endif
     // TOTK: Metal rejects descriptor swizzle on render targets and on shader-writable textures (image use, and BC textures
     // decoded by the bcd kernel on GPUs without BC support); those get the swizzle on their sampling view (tex_by_id).
@@ -3979,6 +4027,11 @@ static int tex_mirrored(const tex_t *t) {
     static int on = -1; if (on < 0) { const char *e = getenv("TOTK_TEX_MIRROR"); on = !e || atoi(e); }
     if (!on) return 0;
     const pool_t *p = t->pool;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    if (!p || p->host || !(p->flags & (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_CPU_CACHED))) return 0;
+    if (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_ADAPTIVE_ZCULL |
+                      NVN_TEXTURE_FLAGS_DEPTH16_PREFER_FAST_CLEAR | NVN_TEXTURE_FLAGS_ZCULL_SUPPORT_STENCIL)) return 0;
+#else
 #if defined(GAME_P5R) || defined(GAME_W3)
     /* Persona 5 Royal: CRI Mana's movie frames are pitch textures (R8 1920x1080 and RG8 960x540, flags IMAGE |
        COMPRESSIBLE | LINEAR_RENDER_TARGET, stride 1920) over eight NV12 slots in a pool the game declares CPU_NO_ACCESS
@@ -3996,6 +4049,7 @@ static int tex_mirrored(const tex_t *t) {
     if (!p || p->host || !(p->flags & (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_CPU_CACHED))) return 0;
     if (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_ADAPTIVE_ZCULL |
                       NVN_TEXTURE_FLAGS_DEPTH16_PREFER_FAST_CLEAR | NVN_TEXTURE_FLAGS_ZCULL_SUPPORT_STENCIL)) return 0;
+#endif
 #endif
     if (t->d.samples > 1 || t->d.target == 10) return 0;
     if (t->d.format >= 0x31 && t->d.format <= 0x36) return 0;   // stencil / depth formats
@@ -4690,23 +4744,33 @@ static id<MTLTexture> blk_aux(const tex_t *t, const view_t *v, int has_v, blk_wb
     if (!has_v || !v->set_format || !bpb || vbpb != bpb || vbw != 1 || vbh != 1 || !nvn_fmt_to_mtl(v->format, &vpf, swz) || pf_block_compressed(vpf))
         MDIE("render target on compressed texture format %#x through view format %#x: no block-sized uncompressed view", t->d.format, has_v && v->set_format ? v->format : 0);
     int is3d = base.textureType == MTLTextureType3D;
+#if defined(GAME_ODYSSEY)
+    if (base.textureType != MTLTextureType2D && base.textureType != MTLTextureType2DArray && !is3d) MDIE("compressed render target of texture type %lu", (unsigned long)base.textureType);
+#else
     /* Mario Kart 8 Deluxe (games/mk8dx) also renders into a block-compressed cube map (its environment maps, compressed
        on the GPU face by face): a cube is addressed by slice like a 2D array, so its block texture is a cube of the
        same faces. */
     int is_cube = base.textureType == MTLTextureTypeCube || base.textureType == MTLTextureTypeCubeArray;
     if (base.textureType != MTLTextureType2D && base.textureType != MTLTextureType2DArray && !is3d && !is_cube) MDIE("compressed render target of texture type %lu", (unsigned long)base.textureType);
+#endif
     if (!g_blkaux) g_blkaux = [NSMutableDictionary dictionary];
     NSNumber *key = @(t->serial); id<MTLTexture> a = g_blkaux[key];
     NSUInteger aw = (base.width + bw - 1) / bw, ah = (base.height + bh - 1) / bh;
+#if defined(GAME_ODYSSEY)
+#else
     { NSUInteger fit = 1; for (NSUInteger m = MAX(aw, ah); m > 1; m >>= 1) fit++;
       if (fit < base.mipmapLevelCount) { NSUInteger need = (NSUInteger)1 << (base.mipmapLevelCount - 1); aw = MAX(aw, need); ah = MAX(ah, need); } }
+#endif
     if (!a || a.pixelFormat != vpf || a.width != aw || a.height != ah) {
         MTLTextureDescriptor *d = [MTLTextureDescriptor new];
         d.textureType = base.textureType; d.pixelFormat = (MTLPixelFormat)vpf; d.width = aw; d.height = ah;
+#if defined(GAME_ODYSSEY)
+#else
         /* The block texture is bw x bh times smaller, so its own chain ends before the texture's: Mario Kart 8 Deluxe
            renders into every level of a 128x128 BC1 cube of 8 levels, whose last three are one block each, while a
            32x32 chain has 6 levels. Such a block texture is made as large as the chain needs (each of its levels at
            least the blocks of the texture's level); only the blocks are rendered and copied back. */
+#endif
         d.arrayLength = base.arrayLength; d.depth = base.depth; d.mipmapLevelCount = base.mipmapLevelCount;
         d.storageMode = MTLStorageModePrivate; d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         a = [g_dev newTextureWithDescriptor:d];
@@ -4717,7 +4781,11 @@ static id<MTLTexture> blk_aux(const tex_t *t, const view_t *v, int has_v, blk_wb
     NSUInteger lv = v->set_levels ? v->base_level : 0, sl = v->set_layers ? v->min_layer : 0;
     NSUInteger lw = MAX(base.width >> lv, 1u), lh = MAX(base.height >> lv, 1u);
     *w = (blk_wb){a, base, lv, is3d ? 0 : sl, is3d ? sl : 0, lw, lh, (lw + bw - 1) / bw, (lh + bh - 1) / bh, (NSUInteger)bpb, decode, decode == 2 ? bc1_rgba(t->d.format) : decode ? bcd_fmt(t->d.format) : 0};
+#if defined(GAME_ODYSSEY)
+    if (w->bx > MAX(a.width >> lv, 1u) || w->by > MAX(a.height >> lv, 1u)) MDIE("compressed render target level %lu block size mismatch", (unsigned long)lv);
+#else
     if (lv >= a.mipmapLevelCount || w->bx > MAX(a.width >> lv, 1u) || w->by > MAX(a.height >> lv, 1u)) MDIE("compressed render target level %lu block size mismatch", (unsigned long)lv);
+#endif
     return a;
 }
 static id<MTLTexture> g_nt_watch; static void *g_nt_watch_ptr; static uint64_t g_nt_watch_ser;
@@ -5209,6 +5277,10 @@ static void shmap_load(void) {
     tex_slot_cache tex_slots;
     id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass;   // ab_pass：编这块参数的渲染通道序号——只在同一通道内复用（跨通道 / 跨提交的块所在 arena 可能已回收重写） | ab_pass: serial of the render pass that encoded this argument block - reused only within the same pass (the arena holding a block from another pass / another submission may already have been reclaimed and rewritten)
     id<MTLLibrary> bflib; int bflib_tried; NSMutableDictionary<NSString *, id<MTLFunction>> *bffn; id<MTLFunction> no_depth_fn;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    NSString *src, *src_path; NSDictionary<NSNumber *, NSString *> *io; NSMutableDictionary<NSString *, id<MTLFunction>> *vpatch; id<MTLFunction> mfx_fn[8]; uint8_t mfx_tried[8]; NSMutableDictionary<NSString *, id<MTLFunction>> *bpatch; int border_seen; } @end   // TOTK: MSL source, user varyings (locn -> type), patched vertex functions   // bflib：可读 tile 版本 <键>_bf（合并 B 第 2 步） | bflib: readable-tile version <key>_bf (merge B step 2)
+@implementation NvShader @end
+#else
 #if defined(GAME_W3)
     NSString *src, *src_path; NSDictionary<NSNumber *, NSString *> *io; NSMutableDictionary<NSString *, id<MTLFunction>> *vpatch; id<MTLFunction> mfx_fn[8]; uint8_t mfx_tried[8]; NSMutableDictionary<NSString *, id<MTLFunction>> *bpatch; int border_seen;
     id<MTLFunction> geo_fn; id<MTLComputePipelineState> geo_pso;   // tessellation (nvn_tess_rt.inc): a vertex shader's capture entry main0_gs; a control kernel's pipeline
@@ -5219,6 +5291,7 @@ static void shmap_load(void) {
 @implementation NvShader
 - (void)dealloc { free(rf.c1); }   /* nvn_refl_from_json's malloc (games/totk's) */
 @end
+#endif
 /* TOTK: a shader's MSL source is needed only to build derived functions (varying patches, layered vertex, depth-less and
    MetalFX UI fragment variants). The Mac keeps it; iOS keeps only the path and reads it when needed (thousands of sources
    held as strings cost on the order of 100 MB on a device that may use about 4 GB in total). */
@@ -5233,11 +5306,17 @@ static int sh_has_src(NvShader *s) { return s && (s->src || s->src_path); }
     // TOTK: translation inputs and the variant per bound-state signature (prog_fit)
     const uint8_t *ctl[6], *code[6]; NSString *key[6]; uint64_t sig[6]; NSMutableDictionary<NSNumber *, NvShader *> *alt[6];
     void *udc_sh[6]; uint8_t udc_ok, udc_img, udc_imgw; uint32_t udc_cmask;   // udc_*: udc_note_draw's summary of sh[] (valid while sh[] is the same)
+#if defined(GAME_ODYSSEY)
+    int missing, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; int unsupported_graphics_stage; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
+#elif defined(GAME_MK8DX)
+    int missing, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
+#else
 #if defined(GAME_W3)
     int tess; NSMutableDictionary *tess_cache; id<MTLBuffer> tess_stat; NvProg *tess_ras; void *tess_ras_fs;   // tessellation stages run as compute (nvn_tess_rt.inc)
     int missing, unsupported, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
 #else
     int missing, miss_has[2]; uint64_t miss_sig[2], miss_seen, fit_seen; int exp_skip; int keeps; } @end   // keeps (async shaders): a stage stores to memory or streams out (sph_keeps_memory), its draws are never skipped. TOTK (iOS): missing = stages whose variant is not translated yet; miss_sig: signature whose variant is missing (prog_fit); exp_skip: TOTK_EXP_SKIP_FS decision (0 unknown, 1 keep, 2 skip)
+#endif
 #endif
 @implementation NvProg @end
 /* TOTK_EXP_SKIP_FS=<fragment key prefix>[,<prefix>...] (measurement only, 2026-10-16): drop every draw whose fragment shader key
@@ -5475,10 +5554,17 @@ static id<MTLLibrary> totk_msl_library(NSString *src, NSError **err) {   // Odys
     DM_SP_END(sp, "shader-library");
     return lib;
 }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+static id<MTLLibrary> totk_msl_library_(NSString *src, NSError **err) {
+#else
 #include "msl_loop_cap.h"
 static id<MTLLibrary> totk_msl_library_(NSString *msl, NSError **err) {
+#endif
     NSError *e = nil;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
     NSString *src = msl_loop_cap(msl);   /* no loop of a translated shader runs unbounded (shared msl_loop_cap.h) */
+#endif
     for (int attempt = 1;; attempt++) {
         id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:totk_precise_opts() error:&e];
         BOOL interrupted = !lib && [e.localizedDescription containsString:@"XPC_ERROR_CONNECTION_INTERRUPTED"];
@@ -5499,15 +5585,22 @@ static id<MTLLibrary> totk_msl_library_(NSString *msl, NSError **err) {
 static int drv_fillable(int stage, int bank, unsigned off) {
     if (bank == 2) return (off >= 0x20 && off < 0x120) || (off >= 0x168 && off < 0x968);
     switch (stage) {
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    case 0: return (off >= 0x110 && off < 0x210) || off == 0x610;
+#else
 #if defined(GAME_W3)
     case 0: return (off >= 0x110 && off < 0x210) || (off >= 0x610 && off < 0x620);   // the point-size limit vec4 (Service.cs DrvFillC0)
 #else
     case 0: return (off >= 0x110 && off < 0x210) || off == 0x610;
 #endif
+#endif
     case 1: return off >= 0x510 && off < 0x610;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 #if defined(GAME_W3)
     case 3: return off >= 0x210 && off < 0x310;   // tessellation control: its storage buffer table (0x110 + 0x100 * Maxwell stage 1)
     case 4: return off >= 0x310 && off < 0x410;   // tessellation evaluation (Maxwell stage 2)
+#endif
 #endif
     case 5: return off >= 0x200 && off < 0x410;
     default: return 0;
@@ -5554,6 +5647,9 @@ static int drv_scan(NvShader *o, NSString *src) {   // src: the full MSL (iOS do
         int dyn = end == q || !(*end == ']' || (*end == 'u' && end[1] == ']'));
         if (!o->rf.drv_read[bank]) o->drv_scanned[bank] = 1;
         o->rf.drv_read[bank] = 1;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        if (!(dyn || !drv_fillable(o->stage, bank, (unsigned)idx * 16))) continue;
+#else
 #if defined(GAME_W3)
         /* The components read decide (the translator's word_offsets, Service.cs DrvReads): .z of the vec4 at c2+0x160 is the
            filled texture handle at 0x168, next to the unfilled image handles (The Witcher 3, 2026-11-23). No swizzle: all four. */
@@ -5567,6 +5663,7 @@ static int drv_scan(NvShader *o, NSString *src) {   // src: the full MSL (iOS do
         if (!unfilled) continue;
 #else
         if (!(dyn || !drv_fillable(o->stage, bank, (unsigned)idx * 16))) continue;
+#endif
 #endif
         nunfill++;
         if (nbad < sizeof bad - 24) nbad += (size_t)snprintf(bad + nbad, sizeof bad - nbad, dyn ? " c%d+dynamic" : " c%d+%#lx", bank, idx * 16);
@@ -5640,11 +5737,14 @@ static NvShader *shader_load(NSString *pc, int stage) {
     if (nvn_refl_from_json(j, &o->rf, err, sizeof err)) { MLOG("【红】着色器 %s 反射转换失败：%s", pc.UTF8String, err); return nil; }
     if (rt_range_on()) o->range_ro=rt_range_bindings_ro(j);
     o->fn = [lib newFunctionWithName:j[@"entry"]]; o->stage = stage; strlcpy(o->key, pc.UTF8String, sizeof o->key);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 #if defined(GAME_W3)
     if ([j[@"entry_geometry_capture"] isKindOfClass:[NSString class]]) o->geo_fn = [lib newFunctionWithName:j[@"entry_geometry_capture"]];   // tessellation capture (nvn_tess_rt.inc)
     { NSDictionary *tc = j[@"tess_control"], *te = j[@"tess_eval"];
       if ([tc isKindOfClass:[NSDictionary class]]) { o->tess_out_vertices = [tc[@"out_vertices"] intValue]; o->tess_out_stride = [tc[@"out_stride"] intValue]; o->tess_patch_stride = [tc[@"patch_stride"] intValue]; }
       if ([te isKindOfClass:[NSDictionary class]]) { o->tes_in_stride = [te[@"in_stride"] intValue]; o->tes_patch_stride = [te[@"patch_stride"] intValue]; o->tes_quad = [te[@"domain"] isEqual:@"quad"]; } }
+#endif
 #endif
     NSString *full = rt ? [NSString stringWithContentsOfFile:rt_src encoding:NSUTF8StringEncoding error:nil] : nil;
     o->writes_depth = full && [full rangeOfString:@"[[depth("].location != NSNotFound;
@@ -5745,7 +5845,18 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
     for (unsigned i = 0; i < p->nstage; i++) {   // a stage that stores or streams out keeps every draw of the program
         uint32_t nvn_stage = 0; if (!p->sd[i].control || !p->sd[i].data) MDIE("null TOTK shader binary");
         memcpy(&nvn_stage, (const uint8_t *)p->sd[i].control + 0x714, 4);
+#if defined(GAME_ODYSSEY)
+        if (nvn_stage >= 2 && nvn_stage <= 4) o->unsupported_graphics_stage = (int)nvn_stage;
+#endif
         o->keeps |= sph_keeps_memory((const uint8_t *)(uintptr_t)p->sd[i].data, (int)nvn_stage);
+#if defined(GAME_ODYSSEY)
+    }
+    if (o->unsupported_graphics_stage) {
+        static unsigned warned;
+        if (warned++ < 8) MLOG("[nvn] unsupported graphics shader stage %d: skipping its draws instead of aborting", o->unsupported_graphics_stage);
+        if (p->serial) serial_put(p->serial, o);
+        return o;
+#endif
     }
     int defer = async_shaders() && !o->keeps && (!g_prog_for_draw || draw_state_may_skip());
     o->miss_seen = totk_rt_completed();
@@ -5759,6 +5870,9 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
         CC_SHA256_Update(&ctx,(const void *)(uintptr_t)p->sd[i].data,length);CC_SHA256_Final(md,&ctx);
         char key[65];for(unsigned j=0;j<32;j++)snprintf(key+2*j,3,"%02x",md[j]);
         // TOTK: stage from control+0x714 (0 vertex, 1 fragment, 5 compute); translation answered from the bound state.
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        int st=(int)nvn_stage;if(st!=0&&st!=1&&st!=5)MDIE("TOTK shader %s: unsupported NVN stage %u",key,nvn_stage);
+#else
 #if defined(GAME_W3)
         int st=(int)nvn_stage;
         /* The Witcher 3 (a window session, after the first scene): a program with a tessellation stage (NVN stage 3); the game
@@ -5786,6 +5900,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
         }
 #else
         int st=(int)nvn_stage;if(st!=0&&st!=1&&st!=5)MDIE("TOTK shader %s: unsupported NVN stage %u",key,nvn_stage);
+#endif
 #endif
         if (getenv("TOTK_CTL_DUMP")) {   // diagnostic: the control section the game hands NVN, per shader (offline shader discovery is checked against it)
             static FILE *df; if (!df) df = fopen(getenv("TOTK_CTL_DUMP"), "a");
@@ -5815,10 +5930,14 @@ static int prog_resolve(NvProg *o, int may_skip) {
     o->miss_seen = done;
     int filled = 0;
     for (int st = 0; st < 6; st++) {
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        if (!(o->missing & 1 << st)) continue;
+#else
 #if defined(GAME_W3)
         if (!(o->missing & 1 << st) || (o->unsupported & 1 << st)) continue;   // a geometry / tessellation stage stays missing
 #else
         if (!(o->missing & 1 << st)) continue;
+#endif
 #endif
         NSString *variant = totk_rt_variant(o->key[st], st, o->ctl[st], o->code[st], rt_answers(st), rt_local(o->ctl[st], st), may_skip);
         if (!variant) continue;
@@ -6295,13 +6414,20 @@ static size_t arena_alloc(size_t n, id<MTLBuffer> *buf) {
 
 // ---------- 绘制状态 ----------
 // ---------- Draw state ----------
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 /* NVN binds a program's stages by the mask BindProgram is given: a compute program (NVN_SHADER_STAGE_COMPUTE_BIT) leaves
    the graphics stages bound as they were (games/totk's rule, S.prog / S.cprog). Age of Calamity unbinds its compute
    program (BindProgram(NULL, COMPUTE)) between binding its vertex and fragment programs and drawing: the draw found no
    program and was skipped (its intro movie and two full-screen passes a frame). S.prog is the program of the graphics
    stages, S.cprog the compute one (dispatch). */
+#endif
 static struct {
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    const prog_t *prog;
+#else
     const prog_t *prog, *cprog;
+#endif
     const prog_t *stage_prog[5];   // graphics stage -> the program bound for it (NVN binds programs per stage mask)
     blend_st blend[8]; color_st color; chmask_st chmask; ms_st ms; poly_st poly; ds_st ds;
     va_st attr[16]; int nattr; vs_st stream[16]; int nstream;
@@ -6310,12 +6436,17 @@ static struct {
     uint64_t tex[6][128], samp[6][128], img[6][32];
     uint64_t tex_gen[6];   // TOTK: a fresh value of g_tex_gen_seq whenever tex[stage] changes (TEX_CHANGED); saved / restored with S
     uint32_t st_vmask[2], st_wmask[2], st_ref[2];
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    p_poly_offset po; float vp[16][4]; float dr[2]; int has_vp; int depth_clamp; int render_disabled; int raster_discard;
+    float blend_color[4]; int64_t copy_stride;
+#else
 #if defined(GAME_W3)
     p_poly_offset po; float vp[16][4]; float dr[2]; int has_vp; int depth_clamp; int render_disabled; int raster_discard; int patch_size;
 #else
     p_poly_offset po; float vp[16][4]; float dr[2]; int has_vp; int depth_clamp; int render_disabled; int raster_discard;
 #endif
     float blend_color[4]; int64_t copy_stride, copy_image_stride;   // SetCopyRowStride / SetCopyImageStride (0 = packed)
+#endif
 } S;
 /* TOTK: stage_sig compared 128 texture handles of the stage with its last copy on every draw (a 1 KiB memcmp, 0.13 ms a
    frame in a shrine). Every write to S.tex now gives that stage a fresh, never reused number, so equal numbers mean equal
@@ -6387,9 +6518,16 @@ static const prog_t *prog_combined(void) {
     if (n <= 4 || n % 1000 == 0) MLOG("[prog] combined program %zu: %u stages from per-stage binds", n, c->nstage);
     return c;
 }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 static int prog_has_compute(const prog_t *p) { return prog_stage_index(p, 5) >= 0; }
+#endif
 static const prog_t *prog_bind(const prog_t *np, int stages) {
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    if (!(stages & NVN_SHADER_STAGE_ALL_GRAPHICS_BITS)) return np;   // compute only
+#else
     if (stages && !(stages & NVN_SHADER_STAGE_ALL_GRAPHICS_BITS)) return S.prog;   // compute only: the graphics stages stay (S.cprog)
+#endif
     for (int s = 0; s < 5; s++) if (stages & (1 << s)) S.stage_prog[s] = prog_stage_index(np, s) >= 0 ? np : NULL;
     int mixed = 0; for (int s = 0; s < 5; s++) mixed |= S.stage_prog[s] && S.stage_prog[s] != np;
     return mixed ? prog_combined() : np;
@@ -6623,10 +6761,14 @@ static nvn_hmap g_pso = {.klen = sizeof(pso_key)}, g_dss;
 // (left zero) in a patched copy of its MSL, cached per missing set.
 static NSDictionary<NSNumber *, NSString *> *msl_varyings(NvShader *sh) {
     if (sh->io || !sh_has_src(sh)) return sh->io;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    NSString *st = sh->stage == 0 ? @"main0_out" : @"main0_in";
+#else
 #if defined(GAME_W3)
     NSString *st = sh->stage == 0 || sh->stage == 4 ? @"main0_out" : @"main0_in";   // 4: a tessellation evaluation function feeds the rasterizer (nvn_tess_rt.inc)
 #else
     NSString *st = sh->stage == 0 ? @"main0_out" : @"main0_in";
+#endif
 #endif
     NSString *src0 = sh_src(sh);
     NSRange r = [src0 rangeOfString:[NSString stringWithFormat:@"struct %@\n{", st]];
@@ -7098,6 +7240,76 @@ static id<MTLRenderPipelineState> pso_pend_take(const pso_key *k) {   // 提交�
     pthread_mutex_unlock(&g_pp_mu);
     return ps;
 }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+/* Render and compute pipelines into the player's contribution file, as games/totk's (nvn_mtl.m pso_contribute; user
+   2026-12-09: "必须和 塞尔达 统一"): one the game builds in play that the app's warm-up lists (pso_title.tsv,
+   pso_manifest.tsv; iOS: pso_list.tsv) lack, its shaders named as another player's build names them
+   (totk_rt_portable_variant). Before, this game contributed shaders only, so its list never learned a pipeline and every
+   player built each one at its first draw. On a serial background queue: the renaming takes the translation lock and the
+   file is appended to (games/totk: a file write on the submit thread cost 10-30 ms). */
+static dispatch_queue_t pso_contrib_queue(void) {   // nil when contributing is off
+    static int on = -1; static dispatch_queue_t q;
+    if (on < 0) { on = totk_rt_contrib_on(); if (on) q = dispatch_queue_create("totk.pso-contrib", DISPATCH_QUEUE_SERIAL); }
+    return on ? q : nil;
+}
+static NSMutableSet<NSString *> *g_pso_shipped;   // on pso_contrib_queue: the rows the app's lists hold or this run wrote (totk_contrib_list_row)
+static void pso_contrib_send(NSString *dir, NSString *const *rows, NSString *const *locals, int n) {   // on pso_contrib_queue
+    if (!g_pso_shipped) {
+        NSMutableSet *have = [NSMutableSet set];
+        for (NSString *name in @[@"pso_title.tsv", @"pso_manifest.tsv", @"pso_list.tsv"]) @autoreleasepool {
+            NSString *text = dir ? [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil] : nil;
+            for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+                NSString *row = totk_contrib_list_row(line);
+                if (row) [have addObject:row];
+            }
+        }
+        g_pso_shipped = have;
+    }
+    for (int i = 0; i < n; i++) {
+        if (!rows[i] || [g_pso_shipped containsObject:rows[i]] || (locals[i] && [g_pso_shipped containsObject:locals[i]])) continue;
+        [g_pso_shipped addObject:rows[i]];
+        totk_rt_contrib_line(rows[i]);
+    }
+}
+/* A variant as another player's build names it (totk_rt_portable_variant); the name itself when it has no other. */
+static NSString *pso_portable_name(NSString *name) {
+    NSString *portable = name.length ? totk_rt_portable_variant(name) : name;
+    return portable.length ? portable : name;
+}
+/* A pipeline key with its two shaders named so. */
+static void pso_skey_portable(pso_skey *key) {
+    for (int st = 0; st < 2; st++) {
+        char *field = st ? key->fs : key->vs;
+        NSString *name = [[NSString alloc] initWithBytes:field length:strnlen(field, sizeof key->vs) encoding:NSASCIIStringEncoding];
+        NSString *portable = pso_portable_name(name);
+        if (portable && ![portable isEqualToString:name] && portable.length < sizeof key->vs) {
+            memset(field, 0, sizeof key->vs); memcpy(field, portable.UTF8String, portable.length);
+        }
+    }
+}
+static void pso_contribute(const pso_skey *sk) {
+    dispatch_queue_t q = pso_contrib_queue();
+    if (!q) return;
+    pso_skey copy = *sk; NSString *dir = g_shmap_path.stringByDeletingLastPathComponent;
+    dispatch_async(q, ^{
+        pso_skey key = copy;
+        char local[sizeof key * 2 + 1]; pso_skey_hex(&key, local);   // as this build names its shaders: the lists may hold it so
+        pso_skey_portable(&key);
+        char hexs[sizeof key * 2 + 1]; pso_skey_hex(&key, hexs);
+        NSString *rows[1] = {[NSString stringWithFormat:@"R\t%s", hexs]}, *locals[1] = {[NSString stringWithFormat:@"R\t%s", local]};
+        pso_contrib_send(dir, rows, locals, 1);
+    });
+}
+static void pso_contribute_compute(const char *variant) {   // a compute pipeline a dispatch built: its C row
+    dispatch_queue_t q = pso_contrib_queue();
+    if (!q || !variant || !*variant) return;
+    NSString *dir = g_shmap_path.stringByDeletingLastPathComponent, *v = @(variant);
+    dispatch_async(q, ^{
+        NSString *rows[1] = {[@"C\t" stringByAppendingString:pso_portable_name(v)]}, *locals[1] = {[@"C\t" stringByAppendingString:v]};
+        pso_contrib_send(dir, rows, locals, 1);
+    });
+}
+#endif
 /* A new pipeline into the cache and the warm list (submit thread). lmap: a merged-pass pipeline (g_pso_lmap, g_pso_fz). */
 static void pso_adopt(const pso_key *k, NvShader *vs, NvShader *fs, int border, int lmap, id<MTLRenderPipelineState> ps, uint64_t bt, int bg) {
     pso_key rk = *k; rk.a2c &= ~PSO_VBORDER; if (border) rk.fsfn = NULL;   // the warm-up list records the plain pipeline: a border variant is built from the draw's samplers
@@ -7105,6 +7317,9 @@ static void pso_adopt(const pso_key *k, NvShader *vs, NvShader *fs, int border, 
     if (survey_shader_log()) MLOG("[survey-shader] frame %llu render pipeline %s in %.2f ms%s", (unsigned long long)atomic_load(&g_cur_frame), shex, (bp_now() - bt) / 1e6, bg ? " (background, from queued to adopted)" : "");
     pso_record("R\t%s\n", shex);
     pso_user_record("R\t%s\n", shex);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    pso_contribute(&sk);
+#endif
     hm_put_id(&g_pso, k, ps); atomic_store(&g_pipeline_count, g_pso.n);
 }
 /* Async pipelines (from games/totk; with async shaders): a draw that may be skipped (draw_may_skip) does not wait for a
@@ -7554,10 +7769,14 @@ static void warm_worker(NSArray<NSString *> *paths, NSArray<NSString *> *files,
             NSData *jd = totk_rt_read(totk_rt_file([key stringByAppendingPathExtension:@"json"]));
             NSDictionary *j = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
             NSString *stage = j[@"stage"];
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+            int st = [stage isEqual:@"vs"] ? 0 : [stage isEqual:@"ps"] ? 1 : [stage isEqual:@"cs"] ? 5 : -1;
+#else
 #if defined(GAME_W3)
             int st = [stage isEqual:@"vs"] ? 0 : [stage isEqual:@"ps"] ? 1 : [stage isEqual:@"cs"] ? 5 : [stage isEqual:@"tcs"] ? 3 : [stage isEqual:@"tes"] ? 4 : -1;
 #else
             int st = [stage isEqual:@"vs"] ? 0 : [stage isEqual:@"ps"] ? 1 : [stage isEqual:@"cs"] ? 5 : -1;
+#endif
 #endif
             if (st < 0 || ![j[@"chain"] isEqual:@DMSH_CHAIN]) { failed++; warm_task_done(&done,total,shader_total,pipeline_total,dict); continue; }
             [lkeys addObject:key]; [lstages addObject:@(st)];
@@ -7622,10 +7841,14 @@ static void warm_filled(void) {
             NSData *jd = [NSData dataWithContentsOfFile:[@"shader-requests" stringByAppendingPathComponent:n]];
             NSDictionary *rq = jd ? [NSJSONSerialization JSONObjectWithData:jd options:0 error:nil] : nil;
             NSString *sn = [rq isKindOfClass:[NSDictionary class]] ? rq[@"stage"] : nil;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+            int st = [sn isEqual:@"vs"] ? 0 : [sn isEqual:@"ps"] ? 1 : [sn isEqual:@"cs"] ? 5 : -1;
+#else
 #if defined(GAME_W3)
             int st = [sn isEqual:@"vs"] ? 0 : [sn isEqual:@"ps"] ? 1 : [sn isEqual:@"cs"] ? 5 : [sn isEqual:@"tcs"] ? 3 : [sn isEqual:@"tes"] ? 4 : -1;
 #else
             int st = [sn isEqual:@"vs"] ? 0 : [sn isEqual:@"ps"] ? 1 : [sn isEqual:@"cs"] ? 5 : -1;
+#endif
 #endif
             if (st < 0 || !shader_load([variant stringByAppendingString:@"_b"], st)) { failed++; continue; }
             NSString *done = [@"shader-requests/done" stringByAppendingPathComponent:n];
@@ -7868,6 +8091,8 @@ static id<MTLTexture> dummy_img(int dtt, int dpf) {
     t = [g_dev newTextureWithDescriptor:d]; cache[dtt & 7][dpf & 3] = t; g_dummy_img_rid[dtt & 7][dpf & 3] = t.gpuResourceID._impl; res_add(t); return t;
 }
 static id<MTLBuffer> dummy_buf(void);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 /* Age of Calamity (2026-11-22): the translator declares every sampled texture buffer texture_buffer<float> (Ryujinx's
    model: a fetch returns the texel's raw 32-bit words, which the shader reinterprets with as_type). The game's light grid
    is an R32 / RG32 integer buffer texture; read through a float declaration an integer pixel format is undefined on
@@ -7912,6 +8137,7 @@ static id<MTLTexture> tbuf_class_view(id<MTLTexture> t, int dpf) {
     os_unfair_lock_unlock(&lock);
     return v ? v : t;
 }
+#endif
 static id<MTLTexture> dummy_tbuf(int dpf) {   // 未绑类型化缓冲：全零（像素类与着色器的 texture_buffer<T> 一致） | Unbound typed buffer: all zeros (pixel class matches the shader's texture_buffer<T>)
     static __strong id<MTLTexture> cache[4];
     id<MTLTexture> t = cache[dpf & 3]; if (t) return t;
@@ -7950,14 +8176,21 @@ static inline void args_sync_dirty(void) {
         g_args_reg_seen = reg; g_args_dirty_seen = dirty; args_dirty_all();
     }
 }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 #if defined(GAME_W3)
 static int g_args_compute;   // encode_args for a graphics stage run as a kernel (the tessellation control stage, nvn_tess_rt.inc)
 #endif
+#endif
 static void bind_args(id<MTLCommandEncoder> en, int nvn_stage, int metal_vertex, id<MTLBuffer> ab, uint64_t gpu, size_t off, NSUInteger ai) {
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    if (nvn_stage == 5) enc_c_args((id<MTLComputeCommandEncoder>)en, gpu, ai);
+#else
 #if defined(GAME_W3)
     if (nvn_stage == 5 || g_args_compute) enc_c_args((id<MTLComputeCommandEncoder>)en, gpu, ai);
 #else
     if (nvn_stage == 5) enc_c_args((id<MTLComputeCommandEncoder>)en, gpu, ai);
+#endif
 #endif
     else enc_r_args((id<MTLRenderCommandEncoder>)en, metal_vertex ? MTLRenderStageVertex : MTLRenderStageFragment, gpu, ai);
 }
@@ -8023,10 +8256,14 @@ static int driver_cache_on(void) {
 static void driver_bank_fill(uint8_t *d, int bank, int stage) {
     memset(d, 0, 0xA00);
     if (bank == 0) {
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        int base = stage == 0 ? 0x110 : stage == 5 ? 0x310 : stage == 1 ? 0x510 : -1;
+#else
 #if defined(GAME_W3)
         int base = stage == 0 ? 0x110 : stage == 5 ? 0x310 : stage == 1 ? 0x510 : stage == 3 ? 0x210 : stage == 4 ? 0x310 : -1;   // 3 / 4: tessellation (TessService.cs DrvFillC0)
 #else
         int base = stage == 0 ? 0x110 : stage == 5 ? 0x310 : stage == 1 ? 0x510 : -1;
+#endif
 #endif
         if (base < 0) RED_ONCE(45, "阶段 %d 的着色器读驱动段 c0，存储缓冲表基址未实测", stage);
         else for (int r = 0; r < 16; r++) { uint64_t a = S.ssbo[stage][r].addr; uint32_t n = (uint32_t)S.ssbo[stage][r].size; memcpy(d + base + 16 * r, &a, 8); memcpy(d + base + 16 * r + 8, &n, 4); }
@@ -8117,10 +8354,14 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
     uint64_t slots[NVN_REFL_MAXB] = {0};
     args_sync_dirty();
     static int ab_noreuse = -1; if (ab_noreuse < 0) ab_noreuse = getenv("DM_NVN_AB_NOREUSE") != NULL;   // TOTK diagnostic: never reuse a shader's argument buffer within a pass
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    int epoch_mode = arg_epoch_on() && nvn_stage != 5 && arg_epoch_safe(sh);
+#else
 #if defined(GAME_W3)
     int epoch_mode = arg_epoch_on() && nvn_stage != 5 && !g_args_compute && arg_epoch_safe(sh);
 #else
     int epoch_mode = arg_epoch_on() && nvn_stage != 5 && arg_epoch_safe(sh);
+#endif
 #endif
     arg_epoch_key epoch = {0}; int epoch_hit = 0;
     if (epoch_mode) {
@@ -8132,10 +8373,14 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
         registry_unlock();
     }
     // Uniform contents may change without a texture-slot rebind: neither cache key describes these handles.
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    int reuse = !uniform_textures(sh) && !ab_noreuse && !passdump() && sh->ab_buf && sh->ab_pass == g_pass.serial && nvn_stage != 5 &&
+#else
 #if defined(GAME_W3)
     int reuse = !uniform_textures(sh) && !ab_noreuse && !passdump() && sh->ab_buf && sh->ab_pass == g_pass.serial && nvn_stage != 5 && !g_args_compute &&
 #else
     int reuse = !uniform_textures(sh) && !ab_noreuse && !passdump() && sh->ab_buf && sh->ab_pass == g_pass.serial && nvn_stage != 5 &&
+#endif
 #endif
         (epoch_mode ? epoch_hit : !g_args_dirty[nvn_stage]);
     int verify_epoch = reuse && epoch_mode && atomic_load_explicit(&g_arg_epoch_check, memory_order_relaxed);
@@ -8153,10 +8398,14 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
     static uint64_t bl_pass[6]; static int bl_all = -1; if (bl_all < 0) bl_all = getenv("DM_NVN_PASSDUMP_ALL") != NULL || getenv("TOTK_INPUT_FILE") != NULL;   // 每次新编都记（否则只记每通道每阶段第一次） | Record on every new encode (otherwise only the first time per pass per stage)
     int bl = passdump() && (bl_all || bl_pass[nvn_stage] != g_stat_pass);
     if (bl) { bl_pass[nvn_stage] = g_stat_pass; PD("K %llu st%d key=%s nb=%d prog=%p", g_stat_pass, nvn_stage, sh->key[0] ? sh->key : sh->builtin ? sh->builtin : "?", sh->rf.nb, (const void *)S.prog); }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    int slot_mode = tex_slots_on() && !verify_epoch && nvn_stage != 5 && arg_epoch_safe(sh) && !ab_noreuse &&
+#else
 #if defined(GAME_W3)
     int slot_mode = tex_slots_on() && !verify_epoch && nvn_stage != 5 && !g_args_compute && arg_epoch_safe(sh) && !ab_noreuse &&
 #else
     int slot_mode = tex_slots_on() && !verify_epoch && nvn_stage != 5 && arg_epoch_safe(sh) && !ab_noreuse &&
+#endif
 #endif
         !passdump() && !g_res_check_on && g_use != USE_REC && !tex_slots_diagnostics() && !nan_trace_match(sh);
     int slot_check = slot_mode && atomic_load_explicit(&g_tex_slots_check, memory_order_relaxed);
@@ -8193,6 +8442,8 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
             if (ren) { gpu = ren; if (nvn_stage == 0 && reg == 0 && g_ui_moff != 0) RED_ONCE(58, "UI 矩阵修补读的是内存，跳过了含内联更新的 uniform 副本"); }
             else if (nvn_stage == 0 && reg == 0 && g_ui_moff != 0) { uint64_t pg = ui_mat_patch(u, mb, mo); if (pg) gpu = pg; }
             else { const usnap_t *sc = usnap_find(u->addr, u->size ? u->size : 1); if (sc) gpu = sc->gpu + (u->addr - sc->lo); }   // TOTK: contents as of the submit call
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
             if (nvn_stage == 5 && reg == 0) {   // what the dispatch's uniform slot 0 holds as bound (the GPU hang report, TOTK_CB0_LOG)
                 const uint8_t *bytes = bound_uniform_bytes(gpu, (size_t)(u->size ? u->size : 1), (__bridge id<MTLBuffer>)mb);
                 g_cb0_last.valid = 1; g_cb0_last.snap = !ren && gpu != ((id<MTLBuffer>)(__bridge id)mb).gpuAddress + mo; g_cb0_last.addr = u->addr; g_cb0_last.size = (uint32_t)u->size;
@@ -8202,6 +8453,7 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
                     (unsigned long long)u->size, (unsigned long long)gpu, g_cb0_last.snap ? " (snapshot)" : "", g_cb0_last.w[0], g_cb0_last.w[1], g_cb0_last.w[2], g_cb0_last.w[3],
                     u->size >= 52 ? *(const uint32_t *)(uintptr_t)(u->addr + 48) : 0u); }
             }
+#endif
             if (bl) {
                 PD("B %llu st%d cb reg%d addr=%#llx size=%llu pool=%#llx+%#llx f=%g,%g,%g,%g", g_stat_pass, nvn_stage, reg, (unsigned long long)u->addr, (unsigned long long)u->size,
                    (unsigned long long)(u->addr - mo), (unsigned long long)mo, ((float *)u->addr)[0], ((float *)u->addr)[1], ((float *)u->addr)[2], ((float *)u->addr)[3]);
@@ -8255,12 +8507,15 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
                     tid < g_ntreg ? (void *)g_treg[tid].t.mem : NULL, tid < g_ntreg ? (unsigned long long)g_treg[tid].t.L.size : 0ull, tid < g_ntreg ? g_treg[tid].t.d.flags : 0u,
                     tid < g_ntreg ? g_treg[tid].t.d.levels : 0u, (__bridge void *)t, (__bridge void *)t.parentTexture);
             }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
             /* Age of Calamity: a texture buffer in a slot the shader declares as another texture type (a translation made
                without the slot's type) is undefined on Metal: its light-list counts read garbage and the first battle's
                compute work never finished (the GPU hung, the Mac panicked). Such a slot gets the dummy (zeros) instead. */
             if (t && t.textureType == MTLTextureTypeTextureBuffer && b->dtt != MTLTextureTypeTextureBuffer) {
                 RED_ONCE(83, "缓冲贴图绑在着色器声明为别种贴图的槽（着色器 %.16s 槽 %d），改绑空贴图 | a texture buffer in a slot declared as another type: the dummy instead", sh->key, reg);
                 t = nil; }
+#endif
             if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt & 7][b->dpf & 3]; }
             else if ((b->dtt == MTLTextureType2DArray && t.textureType == MTLTextureType2D) || (b->dtt == MTLTextureType2D && t.textureType == MTLTextureType2DArray)) {
                 /* TOTK: the shader indexes a 2D texture as a 2D array (the UI glyph atlas: NVN clamps the layer to 0) or the reverse;
@@ -8274,6 +8529,9 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
             int tid = reg < 32 ? (int)(S.img[nvn_stage][reg] & 0xfffff) : 0;
             void *tv = NULL; uint64_t trid = tid ? tex_fast_rid(tid, &tv) : 0; __unsafe_unretained id<MTLTexture> t = (__bridge id<MTLTexture>)tv;
             if (passdump()) PD("W %llu st%d reg%d tid=%d %s ser=%llu", g_stat_pass, nvn_stage, reg, tid, t ? "实" : "哑", t && tid < g_ntreg ? g_treg[tid].t.serial : 0ull);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+            if (t && !(t.usage & MTLTextureUsageShaderWrite)) { RED_ONCE(32, "图像槽绑的贴图没有可写用途（贴图号 %d）", tid); t = nil; }
+#else
 #if defined(GAME_W3)
             if (t && !(t.usage & MTLTextureUsageShaderWrite)) { RED_ONCE(32, "图像槽绑的贴图没有可写用途（贴图号 %d）", tid);
                 { static int n; if (n++ < 6 && tid < g_ntreg) MLOG("[img-unwritable] tid=%d ser=%llu %ux%ux%u fmt=%#x target=%d flags=%#x levels=%u view=%d mtl fmt=%lu usage=%#lx type=%lu parent=%p shader=%.16s",
@@ -8282,6 +8540,7 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
                 t = nil; }
 #else
             if (t && !(t.usage & MTLTextureUsageShaderWrite)) { RED_ONCE(32, "图像槽绑的贴图没有可写用途（贴图号 %d）", tid); t = nil; }
+#endif
 #endif
             if (!t) { t = dummy_img(b->dtt, b->dpf); trid = g_dummy_img_rid[b->dtt & 7][b->dpf & 3]; }   // 未绑：D3D 语义写入丢弃——写进专用哑贴图，不污染读出 0 的那套 | Unbound: D3D semantics discard the write - write into a dedicated dummy texture so the set that reads 0 is not polluted
             slots[aid] = trid;
@@ -8292,7 +8551,10 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
             if (t && t.textureType != MTLTextureTypeTextureBuffer) { RED_ONCE(40, "类型化缓冲槽绑的不是缓冲贴图（贴图号 %d 类型 %lu）", tid, (unsigned long)t.textureType); t = nil; }
             if (bl) PD("B %llu st%d tbuf reg%d tid=%d %s ser=%llu", g_stat_pass, nvn_stage, reg, tid, t ? "实" : "哑", t && tid < g_ntreg ? g_treg[tid].t.serial : 0ull);
             if (!t) { t = dummy_tbuf(b->dpf); trid = g_dummy_tbuf_rid[b->dpf & 3]; }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
             else { id<MTLTexture> cv = tbuf_class_view(t, b->dpf); if (cv != t) { t = cv; trid = cv.gpuResourceID._impl; } }   // the declared component class over the same bits
+#endif
             slots[aid] = trid;
             USE(t, MTLResourceUsageRead);
         } else if (b->kind == NVN_RB_SBUFU) {   // TOTK: the shader loads this storage buffer's address from a user uniform block (slot reg, byte offset off); resolve that pointer now
@@ -8405,7 +8667,10 @@ static int encode_args(id<MTLCommandEncoder> en, NvShader *sh, int nvn_stage, in
     return 1;
 }
 static id<MTLBuffer> g_quad_ib; static uint64_t g_quad_gpu;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 static id<MTLBuffer> g_fan_ib; static uint64_t g_fan_gpu;   /* triangle fans as lists: 0,k+1,k+2 (Red Dead Redemption) */
+#endif
 static id<MTL4RenderCommandEncoder> rp_begin(void);
 // ---------- 通道前瞻：本通道是否用到深度 / 模板 ----------
 // 开通道时从当前绘制的下一条起往后扫，模拟深度模板状态的变化，直到本通道必然结束处（重设目标、拷贝、计算派发——
@@ -8565,10 +8830,14 @@ static int lay_scan(const uint8_t *start, const p_set_rt *rt, int first, int nla
             case OP_UPDATE_UB: case OP_REPORT_COUNTER: case OP_RESET_COUNTER: case OP_RENDER_COND: case OP_RENDER_ENABLE: case OP_CLEAR_COLOR:
             case OP_DRAW: case OP_DRAW_IDX: case OP_VIEWPORTS: case OP_SCISSOR: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM: case OP_BIND_STATE:
             case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP:
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+            case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_BLEND_COLOR: case OP_COPY_STRIDE: case OP_DEPTH_CLAMP: case OP_RASTER_DISCARD:
+#else
 #if defined(GAME_W3)
             case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_BLEND_COLOR: case OP_COPY_STRIDE: case OP_DEPTH_CLAMP: case OP_PATCH_SIZE: case OP_RASTER_DISCARD:
 #else
             case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_BLEND_COLOR: case OP_COPY_STRIDE: case OP_DEPTH_CLAMP: case OP_RASTER_DISCARD:
+#endif
 #endif
             case OP_BARRIER: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: continue;
             default: return hi;   // copies, dispatches, texture / depth-stencil clears, events
@@ -8702,10 +8971,14 @@ static int first_draw_covers(int i, id<MTLTexture> t, NSUInteger level) {
 static int state_op(uint32_t op, const void *a) {
     switch (op) {
         case OP_SCISSOR: R.sc = *(const p_scissor *)a; R.has_sc = 1; break;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        case OP_BIND_PROGRAM: { const p_bind_program *bp = a; const prog_t *np = prog_bind(bp->prog, bp->stages); if (np != S.prog) { S.prog = np; g_pso_dirty = 1; args_program_changed(); } break; }
+#else
         case OP_BIND_PROGRAM: { const p_bind_program *bp = a;
             if ((bp->stages & NVN_SHADER_STAGE_COMPUTE_BIT) && prog_has_compute(bp->prog)) S.cprog = bp->prog;   // a graphics program bound with every stage bit is not a compute one
             const prog_t *np = prog_bind(bp->prog, bp->stages);
             if (np != S.prog) { S.prog = np; g_pso_dirty = 1; args_program_changed(); } break; }
+#endif
         case OP_BIND_STATE: {
             const p_bind_state *b = a; void *dst = NULL; size_t n = 0;
             blend_st bs;
@@ -8738,13 +9011,20 @@ static int state_op(uint32_t op, const void *a) {
         case OP_VIEWPORTS: { const p_viewports *b = a; for (int i = 0; i < b->n; i++) memcpy(S.vp[b->first + i], b->v[i], 16); S.has_vp = 1; break; }
         case OP_DEPTH_RANGE: { const p_depth_range *b = a; S.dr[0] = b->n; S.dr[1] = b->f; break; }
         case OP_BLEND_COLOR: memcpy(S.blend_color, ((const p_blend_color *)a)->rgba, 16); break;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        case OP_COPY_STRIDE: S.copy_stride = ((const p_copy_stride *)a)->stride; break;
+#else
         case OP_COPY_STRIDE: { const p_copy_stride *cs = a; if (cs->image) S.copy_image_stride = cs->stride; else S.copy_stride = cs->stride; break; }
+#endif
         case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_flag *)a)->value; break;
         case OP_RENDER_ENABLE: S.render_disabled = !((const p_flag *)a)->value; break;
         case OP_RENDER_COND: S.render_disabled = !cond_eval(a, (const uint8_t *)a - 8); PD("E cond addr=%#llx mode=%d -> %s", (unsigned long long)((const p_render_cond *)a)->addr, ((const p_render_cond *)a)->mode, S.render_disabled ? "disabled" : "enabled"); break;
         case OP_RASTER_DISCARD: S.raster_discard = ((const p_flag *)a)->value; break;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 #if defined(GAME_W3)
         case OP_PATCH_SIZE: S.patch_size = ((const p_flag *)a)->value; break;   // nvnCommandBufferSetPatchSize: input vertices per tessellation patch
+#endif
 #endif
         default: return 0;
     }
@@ -10214,11 +10494,15 @@ static void prepare_draw_textures(NvProg *pr) {
     for (;;) {
         g_tex_prepare_split = 0; g_tex_preparing = 1;
         registry_lock();
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        for (int st = 0; st < 2; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
+#else
 #if defined(GAME_W3)
         for (int si = 0; si < 2; si++) { __unsafe_unretained NvShader *sh = pr->sh[si]; if (!sh) continue;
             int st = sh->stage >= 0 && sh->stage < 6 ? sh->stage : si;   // the bound state of the shader's own stage (a tessellation evaluation function sits in sh[0])
 #else
         for (int st = 0; st < 2; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
+#endif
 #endif
             int count = planned ? sh->texture_count : sh->rf.nb;
             for (int i = 0; i < count; i++) { int tid = 0;
@@ -10890,10 +11174,23 @@ static int mfxup_draw(NvProg *pr) {
     return 0;
 }
 #include "nvn_cube_group.h"
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 #if defined(GAME_W3)
 #include "nvn_tess_rt.inc"   // tessellation stages as compute (The Witcher 3)
 #endif
+#endif
 static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
+#if defined(GAME_ODYSSEY)
+    if (!S.prog) { RED_ONCE(18, "绘制前没有绑定程序"); g_draw_skip[0]++; return; }
+    g_prog_for_draw = 1; __unsafe_unretained NvProg *pr = prog_get(S.prog); g_prog_for_draw = 0;
+    if (pr && pr->unsupported_graphics_stage) { async_skip_targets(); g_draw_skip[15]++; return; }
+    if (pr && pr->missing && async_shaders() && prog_resolve(pr, draw_may_skip(pr))) g_pso_dirty = 1;
+#elif defined(GAME_MK8DX)
+    if (!S.prog) { RED_ONCE(18, "绘制前没有绑定程序"); g_draw_skip[0]++; return; }
+    g_prog_for_draw = 1; __unsafe_unretained NvProg *pr = prog_get(S.prog); g_prog_for_draw = 0;
+    if (pr && pr->missing && async_shaders() && prog_resolve(pr, draw_may_skip(pr))) g_pso_dirty = 1;
+#else
 #if defined(GAME_W3)
     if (!S.prog && !g_tess_ras.active) { RED_ONCE(18, "绘制前没有绑定程序"); g_draw_skip[0]++; return; }
     g_prog_for_draw = 1; __unsafe_unretained NvProg *pr = g_tess_ras.active ? g_tess_ras.pr : prog_get(S.prog); g_prog_for_draw = 0;
@@ -10908,11 +11205,15 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
 #else
     if (pr && pr->missing && async_shaders() && prog_resolve(pr, draw_may_skip(pr))) g_pso_dirty = 1;
 #endif
+#endif
     if (pr && pr->missing) { async_skip_targets(); g_draw_skip[15]++; return; }   // TOTK (iOS): not translated yet; Mac (async shaders): still in the background
     if (g_nupd) upd_guard_draw(pr, di);   // TOTK: before any encoder or texture preparation of this draw
     { int fit = pr ? prog_fit(pr) : 0; if (fit < 0) { async_skip_targets(); g_draw_skip[15]++; return; } if (fit) g_pso_dirty = 1; }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 #if defined(GAME_W3)
     if (pr && pr->tess && !g_tess_ras.active) { tess_draw(pr, dw, di); return; }   // capture, control kernel, tessellator, then this function again (nvn_tess_rt.inc)
+#endif
 #endif
     if (skv_on()) { g_skv_draws++; if (skv_check((__bridge const void *)pr, dw, di)) return; }   // measurement experiment: skip draws invisible in the last frames
     geometry_dump(pr, dw, di);
@@ -11228,17 +11529,25 @@ frz_plain:;
     { static int noclamp = -1; if (noclamp < 0) noclamp = getenv("TOTK_GPU_NOCLAMP") != NULL;   // TOTK diagnostic: TOTK_GPU_NOCLAMP=1 ignores SetDepthClamp (always clip)
       enc_r_clip(en, S.depth_clamp && !noclamp ? MTLDepthClipModeClamp : MTLDepthClipModeClip); }   // TOTK: SetDepthClamp
     enc_r_blend_color(en, S.blend_color[0], S.blend_color[1], S.blend_color[2], S.blend_color[3]);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    bind_vertex_streams((id<MTL4RenderCommandEncoder>)en,pr->sh[0]);
+#else
 #if defined(GAME_W3)
     if (!g_tess_ras.active) bind_vertex_streams((id<MTL4RenderCommandEncoder>)en,pr->sh[0]);   // a tessellation evaluation function fetches no vertices
 #else
     bind_vertex_streams((id<MTL4RenderCommandEncoder>)en,pr->sh[0]);
 #endif
+#endif
     if (g_lay.active) enc_r_vbuf(en, LAY_BUF_INDEX, lay_gpu(g_lay_probe_neg == 1 ? 0 : g_lay.cur - g_lay.base));   // TOTK: this draw's layer within the layered pass
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    if (pr->sh[0]) encode_args(en, pr->sh[0], 0, 1);
+#else
 #if defined(GAME_W3)
     if (pr->sh[0]) encode_args(en, pr->sh[0], g_tess_ras.active ? 4 : 0, 1);
     if (g_tess_ras.active) { enc_r_vbuf(en, 20, g_tess_ras.patch); enc_r_vbuf(en, 21, g_tess_ras.dom); enc_r_vbuf(en, 22, g_tess_ras.cp); }   // TessService.cs: spvPatchIn, dm_dom, spvIn
 #else
     if (pr->sh[0]) encode_args(en, pr->sh[0], 0, 1);
+#endif
 #endif
     if (pr->sh[1]) encode_args(en, pr->sh[1], 1, 0);
     // 参数绑定在登记表锁内捕获实际资源；资格判断到绑定期间有版本变化，则在任何GPU draw前切开重试。
@@ -11248,7 +11557,11 @@ frz_plain:;
     MTLPrimitiveType mp;
     switch (prim) {
         case 0: mp = MTLPrimitiveTypePoint; break; case 1: mp = MTLPrimitiveTypeLine; break; case 3: mp = MTLPrimitiveTypeLineStrip; break;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        case 4: case 7: mp = MTLPrimitiveTypeTriangle; break; case 5: mp = MTLPrimitiveTypeTriangleStrip; break;
+#else
         case 4: case 6: case 7: mp = MTLPrimitiveTypeTriangle; break; case 5: mp = MTLPrimitiveTypeTriangleStrip; break;   /* 6 fans, 7 quads: drawn as lists below */
+#endif
         default: RED_ONCE(19, "图元类型 %d 未实现", prim); g_draw_skip[11]++; return;
     }
     if (g_vis_counting && perdraw_vis_on() && g_enc_has_vis && g_vis && g_vis_n < VIS_SLOTS - 256) {
@@ -11327,6 +11640,9 @@ frz_plain:;
     udc_note_draw(pr);
     // 0 个图元的绘制（游戏会发 count=0）不画任何像素，跳过编码；Metal 规定计数必须非零，校验层否则当场中止（营地 / 野外 / 战斗页实测）
     // A draw with 0 primitives (the game does send count=0) draws no pixels, so skip encoding; Metal requires the count to be non-zero, otherwise the validation layer aborts on the spot (measured on the camp / wilderness / combat pages)
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    if (dw && prim == 7) {   // 四边形：共享索引 0,1,2,0,2,3 | Quads: shared indices 0,1,2,0,2,3
+#else
     /* Triangle fans (NVN 6; Metal has none; Red Dead Redemption draws some): a list of triangles 0,k+1,k+2. Unindexed: one
        shared index buffer with the fan's first vertex as base vertex, as quads below. Indexed: the fan's indices expanded
        into this submission's arena (8, 16 or 32 bits in, 32 out; a restart index is not expected in a fan). */
@@ -11359,6 +11675,7 @@ frz_plain:;
             enc_r_draw_indexed(en, mp, (di->count - 2) * 3, MTLIndexTypeUInt32, list.gpuAddress + loff, (size_t)(di->count - 2) * 12, di->instances ? di->instances : 1, di->base_vertex, di->base_instance);
         }
     } else if (dw && prim == 7) {   // 四边形：共享索引 0,1,2,0,2,3 | Quads: shared indices 0,1,2,0,2,3
+#endif
         if (!g_quad_ib) {
             uint32_t n = 65536; uint32_t *ix = malloc(n * 6 * 4);
             for (uint32_t q = 0; q < n; q++) { uint32_t b = q * 4; uint32_t v[6] = {b, b + 1, b + 2, b, b + 2, b + 3}; memcpy(ix + q * 6, v, 24); }
@@ -11510,10 +11827,15 @@ static int draw_resolve(const op_hdr *h, void *rec, int indexed) {
     }
     return 1;
 }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
 static void dispatch_bound(const p_dispatch *dp);
 /* A dispatch runs the compute program (S.cprog) with the graphics stages left bound (S.prog, restored after it); a
    program bound with no compute stage before it (a probe that sets S.prog only) runs as before. */
+#endif
 static void dispatch(const p_dispatch *dp) {
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
     const prog_t *graphics = S.prog;
     if (!S.cprog || S.cprog == graphics) { dispatch_bound(dp); return; }
     S.prog = S.cprog; g_pso_dirty = 1; args_program_changed();
@@ -11521,6 +11843,7 @@ static void dispatch(const p_dispatch *dp) {
     S.prog = graphics; g_pso_dirty = 1; args_program_changed();
 }
 static void dispatch_bound(const p_dispatch *dp) {
+#endif
     zskip_clear();
     if (!S.prog) { RED_ONCE(27, "派发前没有绑定程序"); return; }
     __unsafe_unretained NvProg *cpr = prog_get(S.prog);
@@ -11528,12 +11851,15 @@ static void dispatch_bound(const p_dispatch *dp) {
     if (cpr->missing) { static uint64_t n; if (!n++) MLOG("[shader-miss] 计算着色器还没翻译：跳过这个派发（以后同类不再提示）"); return; }
     NvShader *cs = cpr->sh[5];
     if (!cs) { RED_ONCE(28, "派发的程序没有计算着色器（或未映射）"); return; }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
     { /* Diagnostic: TOTK_SKIP_CS=<key prefix>,<key prefix>,... skips those compute dispatches (bisecting a GPU hang). */
       static char skip[512]; static int init;
       if (!init) { init = 1; const char *e = getenv("TOTK_SKIP_CS"); if (e) { snprintf(skip, sizeof skip, "%s", e); MLOG("[skip-cs] skipping compute dispatches of %s", skip); } }
       if (skip[0] && cs->key[0]) for (const char *p = skip; *p; ) { const char *c = strchr(p, ','); size_t L = c ? (size_t)(c - p) : strlen(p);
           if (L && !strncmp(cs->key, p, L)) return;
           p += L; if (*p == ',') p++; } }
+#endif
     const void *k = (__bridge const void *)cs;
     id<MTLComputePipelineState> ps = hm_get_id(&g_cps, &k);
     if (!ps) {
@@ -11542,7 +11868,11 @@ static void dispatch_bound(const p_dispatch *dp) {
         if (!ps) { MLOG("【红】建计算管线失败：%s", e.localizedDescription.UTF8String); return; }
         if (survey_shader_log()) MLOG("[survey-shader] frame %llu compute pipeline %s in %.2f ms", (unsigned long long)atomic_load(&g_cur_frame), cs->key, (bp_now() - bt) / 1e6);
         pso_record("C\t%s\n", cs->key);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+        if (cs->key[0]) { pso_user_record("C\t%s\n", cs->key); pso_contribute_compute(cs->key); }
+#else
         if (cs->key[0]) pso_user_record("C\t%s\n", cs->key);
+#endif
         hm_put_id(&g_cps, &k, ps);
     }
     if (g_nupd) upd_guard_stage(cs, 5);   // TOTK: renamed uniform updates touched by this dispatch's storage / texture buffers
@@ -11587,10 +11917,17 @@ static void dispatch_bound(const p_dispatch *dp) {
         for (int i = 0; i < 16 && o < sizeof b - 64; i++) if (S.ssbo[5][i].addr) o += snprintf(b + o, sizeof b - o, " s%d=%#llx+%llu", i, (unsigned long long)S.ssbo[5][i].addr, (unsigned long long)S.ssbo[5][i].size);
         PD("C %llu cs=%.16s grid=%ux%ux%u%s tg=%ux%ux%u%s", g_stat_pass, cs->key, g_dispatch_grid[0], g_dispatch_grid[1], g_dispatch_grid[2], indirect ? " indirect" : "", tg[0], tg[1], tg[2], b);
     }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
     g_cb0_last.valid = 0;
+#endif
     encode_args(ce, cs, 5, 0);
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    if (atomic_load(&g_draw_log) > 0) MLOG("[uw] F%llu pass %llu dispatch cs %.8s grid %dx%dx%d", (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass, cs->key, dp->x, dp->y, dp->z);
+#else
     gpu_ring_note(cs->key, NULL, g_dispatch_grid[0], g_dispatch_grid[1], g_dispatch_grid[2], 1 | (indirect ? 2 : 0));
     if (atomic_load(&g_draw_log) > 0) MLOG("[uw] F%llu pass %llu dispatch cs %.8s grid %ux%ux%u%s tg %ux%ux%u", (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass, cs->key, g_dispatch_grid[0], g_dispatch_grid[1], g_dispatch_grid[2], indirect ? " (indirect, as the CPU sees it now)" : "", tg[0], tg[1], tg[2]);
+#endif
     if (!indirect) enc_c_dispatch(ce, MTLSizeMake(dp->x, dp->y, dp->z), MTLSizeMake(tg[0], tg[1], tg[2]));
     else if ([(id)ce respondsToSelector:@selector(dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:)])   // Metal 4: a GPU address
         [(id<MTL4ComputeCommandEncoder>)ce dispatchThreadgroupsWithIndirectBuffer:((__bridge id<MTLBuffer>)ib).gpuAddress + io threadsPerThreadgroup:MTLSizeMake(tg[0], tg[1], tg[2])];
@@ -11623,7 +11960,11 @@ static void copy_t2b(const p_copy_b2t *c) {
     int bw, bh, bpb = nvn_fmt_bpb(c->tex->d.format, &bw, &bh);
     unsigned level = c->has_view && c->view.set_levels ? c->view.base_level : 0, layer0 = c->has_view && c->view.set_layers ? c->view.min_layer : 0;
     size_t row = S.copy_stride ? (size_t)S.copy_stride : (size_t)((c->r.width + bw - 1) / bw) * bpb;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    size_t rows = (c->r.height + bh - 1) / bh, img = row * rows;
+#else
     size_t rows = (c->r.height + bh - 1) / bh, img = S.copy_image_stride ? (size_t)S.copy_image_stride : row * rows;   // SetCopyImageStride, else packed
+#endif
     int is3d = c->tex->d.target == 2, nz = c->r.depth ? c->r.depth : 1;
     void *mb; uint64_t mo;
     upd_guard(c->src, c->src + img * nz);   // TOTK: renamed uniform updates before a GPU write to the range
@@ -11742,14 +12083,21 @@ static void copy_b2t(const p_copy_b2t *c) {
     int bw, bh, bpb = nvn_fmt_bpb(c->tex->d.format, &bw, &bh);
     unsigned level = c->has_view && c->view.set_levels ? c->view.base_level : 0, layer0 = c->has_view && c->view.set_layers ? c->view.min_layer : 0;
     size_t row = S.copy_stride ? (size_t)S.copy_stride : (size_t)((c->r.width + bw - 1) / bw) * bpb;
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+    size_t rows = (c->r.height + bh - 1) / bh, img = row * rows;
+#else
     size_t rows = (c->r.height + bh - 1) / bh, img = S.copy_image_stride ? (size_t)S.copy_image_stride : row * rows;   // SetCopyImageStride, else packed
+#endif
     int is3d = c->tex->d.target == 2, nz = c->r.depth ? c->r.depth : 1;
     void *mb; uint64_t mo;
     upd_guard(c->src, c->src + img * nz);   // TOTK: renamed uniform updates before a GPU read of the range
     if (!mtl_addr(c->src, img * nz, &mb, &mo)) { RED_ONCE(23, "缓冲→贴图拷贝的源不在内存池里"); return; }
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+#else
     /* games/totk's rule: the copy is the texture's content from here on (Age of Calamity copies each movie frame into an R8
        and an RG8 texture of a CPU pool; a re-upload of the never-written pool bytes made the movie green). */
     gpu_owned_mark(c->tex->serial);
+#endif
     uint32_t upf; int ubpp;
     if (pf_astc4(t.pixelFormat) && bc1_fmt(c->tex->d.format)) {   // TOTK: BC1 stored as ASTC 4x4: the source blocks are transcoded on the CPU
         const uint8_t *src = [(__bridge id<MTLBuffer>)mb contents];
@@ -12228,10 +12576,14 @@ void mtl_exec(const uint8_t *p) {
             // Do not mark dirty if the state did not change (the game often re-sends the same program / state block / vertex format before each draw; the dirty flag only decides whether to re-fetch the pipeline / depth-stencil object, and equal values mean the same object)
             case OP_SCISSOR: case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
             case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL:
+#if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
+            case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BLEND_COLOR: case OP_COPY_STRIDE: case OP_DEPTH_CLAMP: case OP_RENDER_ENABLE: case OP_RASTER_DISCARD: case OP_RENDER_COND:
+#else
 #if defined(GAME_W3)
             case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BLEND_COLOR: case OP_COPY_STRIDE: case OP_DEPTH_CLAMP: case OP_PATCH_SIZE: case OP_RENDER_ENABLE: case OP_RASTER_DISCARD: case OP_RENDER_COND:
 #else
             case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BLEND_COLOR: case OP_COPY_STRIDE: case OP_DEPTH_CLAMP: case OP_RENDER_ENABLE: case OP_RASTER_DISCARD: case OP_RENDER_COND:
+#endif
 #endif
                 state_op(h.op, a); break;
             case OP_COPY_B2T: copy_b2t(a); break;
@@ -13596,9 +13948,18 @@ __attribute__((weak)) uint64_t dm_focus_in_since(void) { return 0; }
 static CAMetalDisplayLink *g_link; static CFRunLoopRef g_link_rl; static int g_link_started;
 static int g_link_owns_layer, g_classic_busy;   // 持 g_pq_mu：图层挂着节拍对象期间 nextDrawable 会抛异常，自取 drawable 的出图线程与节拍对象互斥 | Under g_pq_mu: nextDrawable throws while the layer has the display link object attached, so the present thread that takes its own drawable and the display link object are mutually exclusive
 static int link_on(void) { return g_dm_present_link && g_link != nil; }
+#if defined(GAME_MK8DX)
+extern int nvn_screen_own_clock(void);
+#endif
 static CAFrameRateRange link_range(int mode) {
     if (mode == 3) return CAFrameRateRangeMake(30, 30, 30);
     if (mode == 2) return CAFrameRateRangeMake(60, 120, 120);
+#if defined(GAME_MK8DX)
+    /* Mario Kart (hle_nvn.c nvn_screen_own_clock): the game's fixed rate is not a multiple of the screen's (60 on 100 Hz).
+       The game paces itself; the link runs at the screen's own rate and shows each finished frame at the next refresh. A
+       60 Hz request ticked 50 times a second there. */
+    { int scr = mtl_display_hz(); if (mode == 1 && scr > 0 && nvn_screen_own_clock()) return CAFrameRateRangeMake(scr, scr, scr); }
+#endif
     const char *explicit_hz = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int hz = explicit_hz ? atoi(explicit_hz) : (rt && !strcmp(rt, "0")) ? 60 : mtl_display_hz();
     if (hz < 30 || hz > 120) hz = 60;
@@ -13635,7 +13996,11 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
     /* requested: the last valid g_dm_present_link. An out-of-range value goes back to it, not to the applied mode, which
        the overrides below change (power saving 3, fallback 0, 60+60's 2: the link stayed in the 120 Hz range after
        interpolation was turned off). */
+#if defined(GAME_MK8DX)
+    static int applied, applied_hz, applied_own, requested; int hz = mtl_display_hz(), want = g_dm_present_link;
+#else
     static int applied, applied_hz, requested; int hz = mtl_display_hz(), want = g_dm_present_link;
+#endif
     if (want < 0 || want > 2) { g_dm_present_link = requested; return; }
     requested = want;
     if (want && atomic_load(&g_link_fallback)) {
@@ -13648,8 +14013,14 @@ static void link_sync(void) {   // 游戏出图线程每帧调：把节拍对象
        frames never reached the screen. A 120 Hz link gives each picture its own refresh; the game keeps its own 60 Hz
        clock meanwhile (hle_nvn.c, odyssey_mfx_clock), so the link's tick count does not pace it. */
     want = odyssey_link_mode(want, mfx_enabled());
+#if defined(GAME_MK8DX)
+    int own = nvn_screen_own_clock();   // the link's rate follows our own clock turning on or off (link_range): flag own_clock, a move to another screen
+    if (want == applied && hz == applied_hz && own == applied_own) return;
+    applied_hz = hz; applied_own = own;
+#else
     if (want == applied && hz == applied_hz) return;
     applied_hz = hz;
+#endif
     g_link_mode = want;
     if (!g_link_started) {
         if (!want) { applied = 0; return; }

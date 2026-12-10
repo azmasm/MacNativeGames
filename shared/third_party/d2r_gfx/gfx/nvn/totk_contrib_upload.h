@@ -23,12 +23,18 @@
 #define TOTK_CONTRIB_INBOX "https://mac-native-games.com/v1/contrib"   /* empty: nothing is sent and nothing is asked */
 #endif
 #ifndef GAME_INBOX_ID
+#if defined(GAME_ODYSSEY)
+#define GAME_INBOX_ID "odyssey"    /* the game's id in the inbox (its lib/validate.js GAMES) */
+#elif defined(GAME_MK8DX)
+#define GAME_INBOX_ID "mk8dx"      /* the game's id in the inbox (its lib/validate.js GAMES) */
+#else
 #if defined(GAME_P5R)
 #define GAME_INBOX_ID "p5r"        /* the game's id in the inbox (its lib/validate.js GAMES) */
 #elif defined(GAME_W3)
 #define GAME_INBOX_ID "w3"         /* the game's id in the inbox (its lib/validate.js GAMES) */
 #else
 #define GAME_INBOX_ID "aocx"       /* the game's id in the inbox (its lib/validate.js GAMES) */
+#endif
 #endif
 #endif
 #define TOTK_INBOX_CHUNK 2000           /* rows per request (the inbox takes 5,000; a row is about 1.2 KB at most) */

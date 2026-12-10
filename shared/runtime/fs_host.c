@@ -26,15 +26,23 @@
 #define R_INVALID_PATH 0x2ee602u
 #define R_OPEN_MODE 0x307402u
 #define R_APPEND_REQUIRED 0x2f5e02u
+#if defined(GAME_MK8DX)
+#define R_UNSUPPORTED 0x313802u   /* fs UnsupportedOperation: a write to read-only storage */
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 #define R_UNSUPPORTED 0x313802u   /* fs UnsupportedOperation: a write to read-only storage */
 #endif
+#endif
 #include "game_version.h"
 #define TOTK_APPLICATION_ID GAME_TITLE_ID
+#if defined(GAME_MK8DX)
+enum { M_FREE, M_SAVE, M_TEMP, M_CACHE, M_AOC, M_SYSDATA };   /* M_AOC, M_SYSDATA: read-only folders */
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 enum { M_FREE, M_SAVE, M_TEMP, M_CACHE, M_AOC, M_SYSDATA };   /* M_AOC, M_SYSDATA: read-only folders */
 #else
 enum { M_FREE, M_SAVE, M_TEMP, M_CACHE };
+#endif
 #endif
 enum { OPEN_READ = 1, OPEN_WRITE = 2, OPEN_APPEND = 4 };
 #define FILE_BASE 0x200000000ULL
@@ -50,10 +58,14 @@ static Mount mounts[16];
 static File files[NFILES];
 static Dir dirs[NDIRS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+#if defined(GAME_MK8DX)
+static char profile[1024], save_root[1024], device_root[1024];
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 static char profile[1024], save_root[1024], device_root[1024];
 #else
 static char profile[1024], save_root[1024];
+#endif
 #endif
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
@@ -88,12 +100,20 @@ static void init(void) {
     snprintf(p, sizeof p, "%s/save", profile); make_dir(p);
     need(snprintf(save_root, sizeof save_root, "%s/save/%016llx%016llx", profile, (unsigned long long)uid[1], (unsigned long long)uid[0]) < (int)sizeof save_root, "save path");
     make_dir(save_root);                                   /* launcher-style EnsureSaveData */
+#if defined(GAME_MK8DX)
+    /* Device save data (MountDeviceSaveData) is a save of its own, beside the account's: Mario Kart 8 Deluxe mounts both
+       (CommonSave and UserSave) and at boot deletes CommonSave:/userdata.dat, which in a shared folder was UserSave's own
+       file (found in nxnative's notes on this game; games/mk8dx CHANGELOG). */
+    need(snprintf(device_root, sizeof device_root, "%s/save/device", profile) < (int)sizeof device_root, "device save path");
+    make_dir(device_root);
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
     /* Device save data (MountDeviceSaveData) is a save of its own, beside the account's: Mario Kart 8 Deluxe mounts both
        (CommonSave and UserSave) and at boot deletes CommonSave:/userdata.dat, which in a shared folder was UserSave's own
        file (found in nxnative's notes on this game; games/mk8dx CHANGELOG). */
     need(snprintf(device_root, sizeof device_root, "%s/save/device", profile) < (int)sizeof device_root, "device save path");
     make_dir(device_root);
+#endif
 #endif
     snprintf(p, sizeof p, "%s/temp", profile); remove_tree(p); make_dir(p);
     snprintf(p, sizeof p, "%s/cache", profile); make_dir(p);
@@ -138,8 +158,12 @@ static unsigned host_path(const char *path, char *out, size_t cap) { return host
 /* A change to save data through a path (create, delete, rename, directories): marks the save as in progress. */
 static unsigned save_change_path(const char *path, char *out, size_t cap) {
     int kind = M_FREE; unsigned r = host_path_kind(path, out, cap, &kind);
+#if defined(GAME_MK8DX)
+    if (!r && (kind == M_AOC || kind == M_SYSDATA)) return R_UNSUPPORTED;
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
     if (!r && (kind == M_AOC || kind == M_SYSDATA)) return R_UNSUPPORTED;
+#endif
 #endif
     if (!r && kind == M_SAVE) save_touched();
     return r;
@@ -147,9 +171,12 @@ static unsigned save_change_path(const char *path, char *out, size_t cap) {
 static unsigned errno_result(void) { return errno == ENOENT || errno == ENOTDIR ? R_PATH_NOT_FOUND : errno == EEXIST ? R_ALREADY_EXISTS : errno == ENOTEMPTY ? R_NOT_EMPTY : R_INVALID_ARGUMENT; }
 
 /* ---------- storage mounts ---------- */
+#if defined(GAME_MK8DX)
+#else
 #if defined(GAME_W3)
 static void enable_file_data_cache(void *buffer, uint64_t size) { (void)buffer; (void)size; }
 static void disable_file_data_cache(void) {}
+#endif
 #endif
 static unsigned mount_save(const char *name, const uint64_t *uid) {
     ready(); uint64_t me[2]; runtime_account_uid(me);
@@ -199,6 +226,9 @@ static void unmount(const char *name) {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < 16; i++) if (mounts[i].kind && !strcmp(mounts[i].name, name)) { mounts[i].kind = M_FREE; pthread_mutex_unlock(&lock); return; }
     pthread_mutex_unlock(&lock);
+#if defined(GAME_MK8DX)
+    if (!runtime_romfs_owns(name)) runtime_fail("unmount of unknown fs mount");
+#else
 #if defined(GAME_P5R) || defined(GAME_W3)
     /* The RomFS stays readable after Unmount and a later MountRom with its name is accepted (Persona 5 Royal mounts app0
        for its app_config files, unmounts it and mounts it again for the game). */
@@ -206,6 +236,7 @@ static void unmount(const char *name) {
     if (!name || !runtime_romfs_owns(rom)) runtime_fail("unmount of unknown fs mount");
 #else
     if (!runtime_romfs_owns(name)) runtime_fail("unmount of unknown fs mount");
+#endif
 #endif
 }
 /* EnsureSaveData(uid) (Bayonetta 3): the profile's save folder is made when storage starts; only the local account owns one. */
@@ -236,8 +267,12 @@ static unsigned open_file(uint64_t *out, const char *path, int mode) {
     if (runtime_romfs_owns(path)) return runtime_romfs_open(out, path, mode);
     if (!out || !(mode & (OPEN_READ | OPEN_WRITE)) || (mode & ~7)) return R_INVALID_ARGUMENT;
     char p[1100]; int kind = M_FREE; unsigned r = host_path_kind(path, p, sizeof p, &kind); if (r) return r;
+#if defined(GAME_MK8DX)
+    if ((kind == M_AOC || kind == M_SYSDATA) && (mode & OPEN_WRITE)) return R_UNSUPPORTED;
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
     if ((kind == M_AOC || kind == M_SYSDATA) && (mode & OPEN_WRITE)) return R_UNSUPPORTED;
+#endif
 #endif
     struct stat st; if (stat(p, &st)) return R_PATH_NOT_FOUND; if (!S_ISREG(st.st_mode)) return R_PATH_NOT_FOUND;
     int save_writer = kind == M_SAVE && (mode & OPEN_WRITE);
@@ -376,6 +411,50 @@ static void close_directory(uint64_t h) {
 /* The fs priority only orders I/O inside the system fs process; host I/O is unordered. */
 static void set_priority(int priority) { (void)priority; }
 
+#if defined(GAME_MK8DX)
+/* ---------- Mario Kart 8 Deluxe (SDK 4.4): device save, add-on content, system data ---------- */
+static unsigned mount_device_save(const char *name) { ready(); return mount_add(name, M_SAVE, device_root); }
+/* IsSaveDataExisting(uid) (SDK 4.4: no application id): the local user's save always exists (made at start). */
+static unsigned char save_exists_uid(const uint64_t *uid) { return save_exists(TOTK_APPLICATION_ID, uid); }
+/* Add-on content: TOTK_AOC_DIR (default extracted/aoc) holds one folder per content index with its files, extracted from
+   the player's own add-on content (scripts/index_romfs_image.py --extract). */
+static void aoc_dir(int index, char *out, size_t cap) {
+    const char *dir = getenv("TOTK_AOC_DIR"); if (!dir || !*dir) dir = "extracted/aoc";
+    snprintf(out, cap, "%s/%d", dir, index);
+}
+static int aoc_present(int index) { char p[1100]; struct stat st; aoc_dir(index, p, sizeof p); return index > 0 && index < 2000 && !stat(p, &st) && S_ISDIR(st.st_mode); }
+int runtime_aoc_list(int *out, int offset, int count) {
+    int n = 0, seen = 0;
+    for (int i = 1; i < 2000 && n < count; i++) if (aoc_present(i)) { if (seen++ >= offset) { if (out) out[n] = i; n++; } }
+    return n;
+}
+int runtime_aoc_count(void) { int n = 0; for (int i = 1; i < 2000; i++) n += aoc_present(i); return n; }
+#include "romfs_work_size.h"   /* the add-on content mount cache (tests/test_mk8dx.py) */
+static unsigned aoc_cache_size(uint64_t *out, int index) {
+    if (!out) return R_INVALID_ARGUMENT;
+    if (!aoc_present(index)) return R_TARGET_NOT_FOUND;
+    char p[1100]; aoc_dir(index, p, sizeof p); *out = romfs_work_size(p);
+    fprintf(stderr, "[totk] add-on content %d: mount cache %#llx bytes\n", index, (unsigned long long)*out);
+    return 0;
+}
+static unsigned mount_aoc(const char *name, int index, void *cache, uint64_t size) {
+    (void)cache; (void)size; ready();
+    if (!aoc_present(index)) return R_TARGET_NOT_FOUND;
+    char p[1100]; aoc_dir(index, p, sizeof p); return mount_add(name, M_AOC, p);
+}
+/* System data: the host ships none of the console's. MiiModel (0100000000000802) gets a stand-in (runtime/mii_host.c,
+   which writes it); any other id is absent. */
+const char *runtime_mii_model_dir(void);   /* runtime/mii_host.c: the stand-in folder, NULL when it cannot be written */
+static unsigned sysdata_cache_size(uint64_t *out, uint64_t id) { if (!out) return R_INVALID_ARGUMENT; (void)id; *out = 0x1000; return 0; }
+static unsigned mount_sysdata(const char *name, uint64_t id, void *cache, uint64_t size) {
+    (void)cache; (void)size; ready();
+    const char *dir = id == 0x0100000000000802ULL ? runtime_mii_model_dir() : NULL;
+    fprintf(stderr, "[totk] system data %016llx as %s: %s\n", (unsigned long long)id, name ? name : "(null)", dir ? dir : "absent on this host");
+    if (!dir) return R_TARGET_NOT_FOUND;
+    return mount_add(name, M_SYSDATA, dir);
+}
+
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 /* ---------- device save, add-on content, system data (Mario Kart 8 Deluxe's answers, games/mk8dx) ---------- */
 static unsigned mount_device_save(const char *name) { ready(); return mount_add(name, M_SAVE, device_root); }
@@ -442,6 +521,7 @@ static unsigned directory_entry_count(int64_t *count, uint64_t h) {
 static unsigned save_data_size(int64_t *size, int64_t *journal, const uint64_t *uid) { (void)uid; if (size) *size = (int64_t)HOST_SAVE_ROOM; if (journal) *journal = (int64_t)HOST_SAVE_ROOM; return 0; }
 
 #endif
+#endif
 /* make probe-save: the "save in progress" state the window close waits on, through the fs entry points the game uses
    (a fresh profile in build/probe-save-profile; no game). */
 void runtime_save_probe(void) {
@@ -487,11 +567,14 @@ void *runtime_fs_host_override(const char *name) {
         {"_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", open_directory},
         {"_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl", read_directory},
         {"_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE", close_directory},
+#if defined(GAME_MK8DX)
+#else
 #if defined(GAME_W3)
         /* The Witcher 3 (nnMain+0xac) gives the SDK a file data cache first; the host reads the RomFS image itself, so the
            cache is not used (as games/xc3, ori, ot0 and pokesv answer it). */
         {"_ZN2nn2fs25EnableGlobalFileDataCacheEPvm", enable_file_data_cache},
         {"_ZN2nn2fs26DisableGlobalFileDataCacheEv", disable_file_data_cache},
+#endif
 #endif
         {"_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", mount_save},
         {"_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", mount_save_ro},
@@ -504,6 +587,14 @@ void *runtime_fs_host_override(const char *name) {
         {"_ZN2nn2fs20ReadCacheStorageListEPiPNS0_16CacheStorageInfoENS0_22CacheStorageListHandleEi", read_cache_list},
         {"_ZN2nn2fs21CloseCacheStorageListENS0_22CacheStorageListHandleE", close_cache_list},
         {"_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE", set_priority},
+#if defined(GAME_MK8DX)
+        /* Mario Kart 8 Deluxe (SDK 4.4) */
+        {"_ZN2nn2fs19MountDeviceSaveDataEPKc", mount_device_save},
+        {"_ZN2nn2fs18IsSaveDataExistingERKNS_7account3UidE", save_exists_uid},
+        {"_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmi", aoc_cache_size}, {"_ZN2nn2fs17MountAddOnContentEPKciPvm", mount_aoc},
+        {"_ZN2nn2fs29QueryMountSystemDataCacheSizeEPmNS_3ncm12SystemDataIdE", sysdata_cache_size},
+        {"_ZN2nn2fs15MountSystemDataEPKcNS_3ncm12SystemDataIdEPvm", mount_sysdata},
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
         /* Mario Kart 8 Deluxe (SDK 4.4) */
         {"_ZN2nn2fs19MountDeviceSaveDataEPKc", mount_device_save},
@@ -517,6 +608,7 @@ void *runtime_fs_host_override(const char *name) {
         {"_ZN2nn2fs15DeleteDirectoryEPKc", delete_directory},
         {"_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE", directory_entry_count},
         {"_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE", save_data_size},
+#endif
 #endif
     };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (!strcmp(name, map[i].name)) return map[i].fn;

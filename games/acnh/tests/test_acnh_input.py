@@ -7,6 +7,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 RUNTIME = GAME / "runtime"
@@ -26,7 +29,7 @@ WRITTEN = {"W A S D": ["W", "A", "S", "D"], "arrow keys": ["↑", "←", "↓", 
 
 def compile_probe(test, tmp):
     probe = Path(tmp) / "input_probe"
-    build = subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{RUNTIME}",
+    build = subprocess.run(["xcrun", "clang", *game_define("acnh"), "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{RUNTIME}",
                             str(GAME / "tests/input_probe.c"), "-o", str(probe)], capture_output=True, text=True)
     test.assertEqual(build.returncode, 0, build.stderr[-2000:])
     return probe
