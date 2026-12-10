@@ -4,20 +4,14 @@
    0xD0-byte layout because game code may read its fields through inline accessors. */
 #include "runtime.h"
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-#else
-#if defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_TMNT) || defined(GAME_XC3)
+#elif defined(GAME_OT0) || defined(GAME_PSV) || defined(GAME_TMNT) || defined(GAME_XC3)
 #include <CoreFoundation/CoreFoundation.h>
-#endif
 #endif
 #include <mach/mach_time.h>
 #include <pthread.h>
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-#else
-#if defined(GAME_SSBU) || defined(GAME_TMNT)
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
 #include <stdatomic.h>
-#endif
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,12 +51,7 @@ static SteadyClockTimePoint steady_now(void) { pthread_once(&once, make_source);
 static int64_t posix_now(void) {
     static long off = -1; if (off < 0) { const char *e = getenv("TOTK_TIME_OFFSET"); off = e ? atol(e) : 0; if (off < 0) off = 0; }   /* diagnostic: shift the clock the game sees (seconds) */
     return (int64_t)time(NULL) + off;
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-static int64_t posix_now(void) {
-    static long off = -1; if (off < 0) { const char *e = getenv("TOTK_TIME_OFFSET"); off = e ? atol(e) : 0; if (off < 0) off = 0; }   /* diagnostic: shift the clock the game sees (seconds) */
-    return (int64_t)time(NULL) + off;
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#elif defined(GAME_ACNH) || defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_XC3) || defined(GAME_XCX)
 static int64_t posix_now(void) {
     static long off = -1; if (off < 0) { const char *e = getenv("TOTK_TIME_OFFSET"); off = e ? atol(e) : 0; if (off < 0) off = 0; }   /* diagnostic: shift the clock the game sees (seconds) */
     return (int64_t)time(NULL) + off;
@@ -75,15 +64,11 @@ static long time_offset(void) {   /* diagnostic: shift the clock the game sees (
     static long off = -1; if (off < 0) { const char *e = getenv("TOTK_TIME_OFFSET"); off = e ? atol(e) : 0; if (off < 0) off = 0; }
     return off;
 #endif
-#endif
 }
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
+#elif defined(GAME_ACNH) || defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_XC3) || defined(GAME_XCX)
 #else
 static int64_t posix_now(void) { return (int64_t)time(NULL) + time_offset(); }
-#endif
 #endif
 
 static unsigned initialize(void) { initialized = 1; pthread_once(&once, make_source); return 0; }
@@ -104,9 +89,7 @@ static uint32_t span_between_points(int64_t *out, const SteadyClockTimePoint *a,
     *out = b->value - a->value; return 0;
 }
 #endif
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_XC3)
+#elif defined(GAME_ACNH) || defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_XC3)
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
 /* SDK 7 (Breath of the Wild 1.6.0, botw.md): the steady clock is read into a time point, and a span is only defined between
    points of the same clock source. */
@@ -116,8 +99,6 @@ static uint32_t span_between_points(int64_t *out, const SteadyClockTimePoint *a,
     if (memcmp(a->source, b->source, 16)) return 0x2a6u;          /* time: not comparable (different clock sources) */
     *out = b->value - a->value; return 0;
 }
-#else
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD)
 #elif defined(GAME_XCX)
 /* This SDK's libc++ system_clock uses signed microseconds since the Unix epoch
    (verified from its now()/to_time_t() ABI); use that exact guest unit. */
@@ -126,8 +107,6 @@ static int64_t system_clock_now(void) {
     if (clock_gettime(CLOCK_REALTIME, &t)) runtime_fail("host realtime clock");
     return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
 }
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 /* StandardUserSystemClock::now() (The Witcher 3): the time point in seconds since 1970, as GetCurrentTime gives it. */
 static int64_t user_clock_now(void) { return posix_now(); }
@@ -154,9 +133,6 @@ static uint32_t span_between_points(int64_t *out, const SteadyClockTimePoint *a,
     if (memcmp(a->source, b->source, 16)) return 0x2a6u;          /* time: not comparable (different clock sources) */
     *out = b->value - a->value; return 0;
 }
-#endif
-#endif
-#endif
 #endif
 #endif
 
@@ -186,9 +162,7 @@ static void location_name(char out[0x24]) {
     else snprintf(out, 0x24, "UTC");
 }
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-#else
-#if defined(GAME_OT0) || defined(GAME_XC3)
+#elif defined(GAME_OT0) || defined(GAME_XC3)
 static unsigned device_location_name(char *out) { if (!out) return R_INVALID; location_name(out); return 0; }
 
 #define RULE_TAG "MNGTZR1"
@@ -331,7 +305,6 @@ static unsigned to_calendar_rule(CalendarTime *c, CalendarAdditionalInfo *info,
     return 0;
 }
 #endif
-#endif
 static void snapshot_init(ClockSnapshot *s) { memset(s, 0, sizeof *s); }
 static unsigned snapshot_create(ClockSnapshot *s) {
     if (!s) return R_INVALID;
@@ -345,20 +318,6 @@ static unsigned snapshot_create(ClockSnapshot *s) {
 }
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 static unsigned span_between(int64_t *out_ns, const ClockSnapshot *a, const ClockSnapshot *b) {
-    if (!out_ns || !a || !b) return R_INVALID;
-    if (memcmp(a->steady.source, b->steady.source, 16)) return R_SOURCE_MISMATCH;
-    *out_ns = (b->steady.value - a->steady.value) * 1000000000LL; return 0;
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-static unsigned span_between(int64_t *out_ns, const ClockSnapshot *a, const ClockSnapshot *b) {
-    if (!out_ns || !a || !b) return R_INVALID;
-    if (memcmp(a->steady.source, b->steady.source, 16)) return R_SOURCE_MISMATCH;
-    *out_ns = (b->steady.value - a->steady.value) * 1000000000LL; return 0;
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_XC3)
-static unsigned span_between(int64_t *out_ns, const ClockSnapshot *a, const ClockSnapshot *b) {
-    if (!out_ns || !a || !b) return R_INVALID;
-    if (memcmp(a->steady.source, b->steady.source, 16)) return R_SOURCE_MISMATCH;
-    *out_ns = (b->steady.value - a->steady.value) * 1000000000LL; return 0;
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
 /* Snapshots of different steady clock sources (this host draws a new source each run, so every snapshot a save holds from
    an earlier run) are measured by their network clock times, as the time service does (Ryujinx IStaticServiceForPsc and
@@ -368,7 +327,32 @@ static unsigned span_between(int64_t *out_ns, const ClockSnapshot *a, const Cloc
    game read every computed span as failed, and Super Smash Bros. Ultimate's Spirit Board replayed its refill animation
    without end (2026-10-24, Q66; about 970 comparisons a second, only on the board). */
 static unsigned span_between_raw(int64_t *out_ns, const ClockSnapshot *a, const ClockSnapshot *b, int *how) {
+#elif defined(GAME_XCX)
+/* Periodic benefit claim (the daily bonus the game claims when Continue loads a save): without the
+   Switch time service the SDK aborts (its service state never exists on the host), so answer
+   "nothing claimed". The game's wrapper (main+0x13d9dc0) maps every non-success result to one
+   failure kind and main+0x57bc80 skips the bonus on it — the same state as a save whose bonus was
+   already claimed on a real console. The out context stays untouched, as on the SDK failure paths. */
+static unsigned claim_benefit(void *context, const ClockSnapshot *snapshot, const int64_t *period, const int64_t *window, const void *callback) {
+    (void)context; (void)snapshot; (void)period; (void)window; (void)callback;
+    return 1;
+}
+/* Async network-clock task (the game also imports its methods): the host answers it directly,
+   the pattern shared/runtime/time_host.c uses for the other ports (from Pokopia, e349d140).
+   The finish event is pre-signalled so a wait on it never blocks. */
+static uint8_t clock_task_event[0x80] __attribute__((aligned(16)));
+static void clock_task_noop(void *self) { (void)self; }
+static unsigned clock_task_ok(void *self) { (void)self; return 0; }
+static void *clock_task_event_get(void *self) { (void)self; static int bound; if (!bound) { bound = 1; hle_bind_system_event(clock_task_event, 0); hle_signal_system_event(clock_task_event); } return clock_task_event; }
+static unsigned span_between(int64_t *out_ns, const ClockSnapshot *a, const ClockSnapshot *b) {
+#else
+static unsigned span_between(int64_t *out_ns, const ClockSnapshot *a, const ClockSnapshot *b) {
+#endif
     if (!out_ns || !a || !b) return R_INVALID;
+#if defined(GAME_MVDK) || defined(GAME_WONDER)
+    if (memcmp(a->steady.source, b->steady.source, 16)) return R_SOURCE_MISMATCH;
+    *out_ns = (b->steady.value - a->steady.value) * 1000000000LL; return 0;
+#elif defined(GAME_SSBU) || defined(GAME_TMNT)
     if (!memcmp(a->steady.source, b->steady.source, 16)) { *how = 0; *out_ns = (b->steady.value - a->steady.value) * 1000000000LL; return 0; }
     if (!a->network_time || !b->network_time) { *how = 2; return R_SOURCE_MISMATCH; }
     *how = 1; *out_ns = (b->network_time - a->network_time) * 1000000000LL; return 0;
@@ -397,29 +381,8 @@ static uint8_t span_between(int64_t *out_ns, const ClockSnapshot *a, const Clock
                 (unsigned long long)empty_b, (long long)lo, (long long)hi);
     return r == 0;   // the SDK's bool: span stored
 #else
-#if defined(GAME_XCX)
-/* Periodic benefit claim (the daily bonus the game claims when Continue loads a save): without the
-   Switch time service the SDK aborts (its service state never exists on the host), so answer
-   "nothing claimed". The game's wrapper (main+0x13d9dc0) maps every non-success result to one
-   failure kind and main+0x57bc80 skips the bonus on it — the same state as a save whose bonus was
-   already claimed on a real console. The out context stays untouched, as on the SDK failure paths. */
-static unsigned claim_benefit(void *context, const ClockSnapshot *snapshot, const int64_t *period, const int64_t *window, const void *callback) {
-    (void)context; (void)snapshot; (void)period; (void)window; (void)callback;
-    return 1;
-}
-/* Async network-clock task (the game also imports its methods): the host answers it directly,
-   the pattern shared/runtime/time_host.c uses for the other ports (from Pokopia, e349d140).
-   The finish event is pre-signalled so a wait on it never blocks. */
-static uint8_t clock_task_event[0x80] __attribute__((aligned(16)));
-static void clock_task_noop(void *self) { (void)self; }
-static unsigned clock_task_ok(void *self) { (void)self; return 0; }
-static void *clock_task_event_get(void *self) { (void)self; static int bound; if (!bound) { bound = 1; hle_bind_system_event(clock_task_event, 0); hle_signal_system_event(clock_task_event); } return clock_task_event; }
-#endif
-static unsigned span_between(int64_t *out_ns, const ClockSnapshot *a, const ClockSnapshot *b) {
-    if (!out_ns || !a || !b) return R_INVALID;
     if (memcmp(a->steady.source, b->steady.source, 16)) return R_SOURCE_MISMATCH;
     *out_ns = (b->steady.value - a->steady.value) * 1000000000LL; return 0;
-#endif
 #endif
 }
 /* Change of the user clock offset between snapshots, i.e. manual adjustments, as a TimeSpan. */
@@ -428,64 +391,9 @@ static int64_t user_difference(const ClockSnapshot *a, const ClockSnapshot *b) {
     return (b->user.offset - a->user.offset) * 1000000000LL;
 }
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
-#elif defined(GAME_TOMODACHI)
-static void adjustable_adjust(void) { /* The adjustable clock follows macOS wall time. */ }
-static unsigned clock_context(SystemClockContext *out) {
- if(!out)return R_INVALID;SteadyClockTimePoint point=steady_now();
- *out=(SystemClockContext){posix_now()-point.value,point};return 0;
-}
-static unsigned device_location(char *out){if(!out)return R_INVALID;location_name(out);return 0;}
-typedef struct {char magic[8],name[0x24];} HostZoneRule;
-static CFTimeZoneRef rule_zone(const HostZoneRule *rule){
- if(!rule||memcmp(rule->magic,"MNGTZ001",8)||!memchr(rule->name,0,sizeof rule->name))return NULL;
- CFStringRef name=CFStringCreateWithCString(NULL,rule->name,kCFStringEncodingUTF8);
- if(!name)return NULL;CFTimeZoneRef zone=CFTimeZoneCreateWithName(NULL,name,false);CFRelease(name);return zone;
-}
-static unsigned load_zone_rule(void *output,const char *location){
- if(!output||!location||!memchr(location,0,0x24))return R_INVALID;
- HostZoneRule rule={0};memcpy(rule.magic,"MNGTZ001",8);strcpy(rule.name,location);
- CFTimeZoneRef zone=rule_zone(&rule);if(!zone)return R_INVALID;CFRelease(zone);
- memset(output,0,0x4000);memcpy(output,&rule,sizeof rule);return 0;
-}
-static unsigned calendar_with_rule(CalendarTime *calendar,CalendarAdditionalInfo *info,const int64_t *posix,const HostZoneRule *rule){
- if(!calendar||!posix)return R_INVALID;CFTimeZoneRef zone=rule_zone(rule);if(!zone)return R_INVALID;
- CFAbsoluteTime absolute=(double)*posix-kCFAbsoluteTimeIntervalSince1970;
- int32_t offset=(int32_t)CFTimeZoneGetSecondsFromGMT(zone,absolute);
- fill_calendar(calendar,info,*posix+offset,0);
- if(info){
-  info->utc_offset=offset;info->dst=CFTimeZoneIsDaylightSavingTime(zone,absolute);
-  CFStringRef abbreviation=CFTimeZoneCopyAbbreviation(zone,absolute);
-  if(abbreviation){CFStringGetCString(abbreviation,info->name,sizeof info->name,kCFStringEncodingUTF8);CFRelease(abbreviation);}
- }
- CFRelease(zone);return 0;
-}
-static unsigned posix_with_rule(int *count,int64_t *out,int capacity,const CalendarTime *calendar,const HostZoneRule *rule){
- if(!count||!out||capacity<1||!calendar)return R_INVALID;
- CFTimeZoneRef zone=rule_zone(rule);if(!zone)return R_INVALID;
- int64_t naive=to_posix_utc(calendar);int n=0;
- for(int day=-2;day<=2;day++){
-  CFAbsoluteTime when=(double)(naive+day*86400)-kCFAbsoluteTimeIntervalSince1970;
-  int64_t candidate=naive-(int64_t)CFTimeZoneGetSecondsFromGMT(zone,when);
-  CalendarTime check;unsigned result=calendar_with_rule(&check,NULL,&candidate,rule);
-  if(result||memcmp(&check,calendar,7))continue;
-  int duplicate=0;for(int i=0;i<n;i++)if(out[i]==candidate)duplicate=1;
-  if(!duplicate&&n<capacity)out[n++]=candidate;
- }
- CFRelease(zone);*count=n;return 0;
-}
-static SystemClockContext snapshot_context(const ClockSnapshot *s){return s->user;}
-static int64_t snapshot_posix(const ClockSnapshot *s){return s->user_time;}
-static CalendarTime snapshot_calendar(const ClockSnapshot *s){return s->user_calendar;}
-#endif
 
-#if defined(GAME_MVDK) || defined(GAME_WONDER)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
-#else
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH)
+#elif defined(GAME_ACNH)
+
 static void adjustable_adjust(void) { }
 static unsigned get_user_clock_context(SystemClockContext *out) {
     if (!out) return R_INVALID;
@@ -550,8 +458,59 @@ static const char *snapshot_location(const ClockSnapshot *s) {
     return s ? s->location : "UTC";
 }
 
-#elif defined(GAME_KIRBY)
+#elif defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_UNICORN) || defined(GAME_XC3) || defined(GAME_XCX)
+
+#elif defined(GAME_TOMODACHI)
+static void adjustable_adjust(void) { /* The adjustable clock follows macOS wall time. */ }
+static unsigned clock_context(SystemClockContext *out) {
+ if(!out)return R_INVALID;SteadyClockTimePoint point=steady_now();
+ *out=(SystemClockContext){posix_now()-point.value,point};return 0;
+}
+static unsigned device_location(char *out){if(!out)return R_INVALID;location_name(out);return 0;}
+typedef struct {char magic[8],name[0x24];} HostZoneRule;
+static CFTimeZoneRef rule_zone(const HostZoneRule *rule){
+ if(!rule||memcmp(rule->magic,"MNGTZ001",8)||!memchr(rule->name,0,sizeof rule->name))return NULL;
+ CFStringRef name=CFStringCreateWithCString(NULL,rule->name,kCFStringEncodingUTF8);
+ if(!name)return NULL;CFTimeZoneRef zone=CFTimeZoneCreateWithName(NULL,name,false);CFRelease(name);return zone;
+}
+static unsigned load_zone_rule(void *output,const char *location){
+ if(!output||!location||!memchr(location,0,0x24))return R_INVALID;
+ HostZoneRule rule={0};memcpy(rule.magic,"MNGTZ001",8);strcpy(rule.name,location);
+ CFTimeZoneRef zone=rule_zone(&rule);if(!zone)return R_INVALID;CFRelease(zone);
+ memset(output,0,0x4000);memcpy(output,&rule,sizeof rule);return 0;
+}
+static unsigned calendar_with_rule(CalendarTime *calendar,CalendarAdditionalInfo *info,const int64_t *posix,const HostZoneRule *rule){
+ if(!calendar||!posix)return R_INVALID;CFTimeZoneRef zone=rule_zone(rule);if(!zone)return R_INVALID;
+ CFAbsoluteTime absolute=(double)*posix-kCFAbsoluteTimeIntervalSince1970;
+ int32_t offset=(int32_t)CFTimeZoneGetSecondsFromGMT(zone,absolute);
+ fill_calendar(calendar,info,*posix+offset,0);
+ if(info){
+  info->utc_offset=offset;info->dst=CFTimeZoneIsDaylightSavingTime(zone,absolute);
+  CFStringRef abbreviation=CFTimeZoneCopyAbbreviation(zone,absolute);
+  if(abbreviation){CFStringGetCString(abbreviation,info->name,sizeof info->name,kCFStringEncodingUTF8);CFRelease(abbreviation);}
+ }
+ CFRelease(zone);return 0;
+}
+static unsigned posix_with_rule(int *count,int64_t *out,int capacity,const CalendarTime *calendar,const HostZoneRule *rule){
+ if(!count||!out||capacity<1||!calendar)return R_INVALID;
+ CFTimeZoneRef zone=rule_zone(rule);if(!zone)return R_INVALID;
+ int64_t naive=to_posix_utc(calendar);int n=0;
+ for(int day=-2;day<=2;day++){
+  CFAbsoluteTime when=(double)(naive+day*86400)-kCFAbsoluteTimeIntervalSince1970;
+  int64_t candidate=naive-(int64_t)CFTimeZoneGetSecondsFromGMT(zone,when);
+  CalendarTime check;unsigned result=calendar_with_rule(&check,NULL,&candidate,rule);
+  if(result||memcmp(&check,calendar,7))continue;
+  int duplicate=0;for(int i=0;i<n;i++)if(out[i]==candidate)duplicate=1;
+  if(!duplicate&&n<capacity)out[n++]=candidate;
+ }
+ CFRelease(zone);*count=n;return 0;
+}
+static SystemClockContext snapshot_context(const ClockSnapshot *s){return s->user;}
+static int64_t snapshot_posix(const ClockSnapshot *s){return s->user_time;}
+static CalendarTime snapshot_calendar(const ClockSnapshot *s){return s->user_calendar;}
+
 #else
+
 /* Time zone rules (SDK 20, Pokemon Pokopia): the device's location is the Mac's zone, and conversions with a rule use the
    Mac's local time as the rule-less ones do (the rule the game loads stays unused). */
 void hle_signal_system_event(void *event);
@@ -576,46 +535,21 @@ static unsigned clock_task_ok(void *self) { (void)self; return 0; }
 static void *clock_task_event_get(void *self) { (void)self; static int bound; if (!bound) { bound = 1; hle_bind_system_event(clock_task_event, 0); hle_signal_system_event(clock_task_event); } return clock_task_event; }
 
 #endif
-#endif
-#endif
-#endif
 void *runtime_time_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_XC3)
 #elif defined(GAME_TMNT)
         {"_ZN2nn4time21GetDeviceLocationNameEPNS0_12LocationNameE", tmnt_get_location},
         {"_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNameE", load_time_zone_rule},
         {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", to_calendar_rule},
-#else
-#if defined(GAME_XCX)
+#elif defined(GAME_XCX)
         {"_ZNSt3__16chrono12system_clock3nowEv", system_clock_now},
-#endif
-#endif
 #endif
         {"_ZN2nn4time10InitializeEv", initialize}, {"_ZN2nn4time8FinalizeEv", finalize}, {"_ZN2nn4time13IsInitializedEv", is_initialized},
         {"_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
         {"_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_UNICORN)
-#elif defined(GAME_TOMODACHI)
-        {"_ZN2nn4time25AdjustableUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
-        {"_ZN2nn4time25AdjustableUserSystemClock6AdjustEv", adjustable_adjust},
-        {"_ZN2nn4time28AdjustableNetworkSystemClock6AdjustEv", adjustable_adjust},
-        {"_ZN2nn4time23StandardUserSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", clock_context},
-        {"_ZN2nn4time25AdjustableUserSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", clock_context},
-        {"_ZN2nn4time21GetDeviceLocationNameEPNS0_12LocationNameE", device_location},
-        {"_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNameE", load_zone_rule},
-        {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", calendar_with_rule},
-        {"_ZN2nn4time11ToPosixTimeEPiPNS0_9PosixTimeEiRKNS0_12CalendarTimeERKNS0_12TimeZoneRuleE", posix_with_rule},
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_XC3)
-#else
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH)
+#elif defined(GAME_ACNH)
         {"_ZN2nn4time25AdjustableUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
         {"_ZN2nn4time25AdjustableUserSystemClock6AdjustEv", adjustable_adjust},
         {"_ZN2nn4time23StandardUserSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", get_user_clock_context},
@@ -630,9 +564,16 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4timeleERKNS0_12CalendarTimeES3_", calendar_le},
         {"_ZN2nn4timeltERKNS0_12CalendarTimeES3_", calendar_lt},
         {"_ZNK2nn4time13ClockSnapshot15GetLocationNameEv", snapshot_location},
-#endif
-#endif
-#endif
+#elif defined(GAME_TOMODACHI)
+        {"_ZN2nn4time25AdjustableUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
+        {"_ZN2nn4time25AdjustableUserSystemClock6AdjustEv", adjustable_adjust},
+        {"_ZN2nn4time28AdjustableNetworkSystemClock6AdjustEv", adjustable_adjust},
+        {"_ZN2nn4time23StandardUserSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", clock_context},
+        {"_ZN2nn4time25AdjustableUserSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", clock_context},
+        {"_ZN2nn4time21GetDeviceLocationNameEPNS0_12LocationNameE", device_location},
+        {"_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNameE", load_zone_rule},
+        {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", calendar_with_rule},
+        {"_ZN2nn4time11ToPosixTimeEPiPNS0_9PosixTimeEiRKNS0_12CalendarTimeERKNS0_12TimeZoneRuleE", posix_with_rule},
 #endif
         {"_ZN2nn4time19StandardSteadyClock3nowEv", steady_clock_now},
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
@@ -640,16 +581,10 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time19StandardSteadyClock19GetCurrentTimePointEPNS0_20SteadyClockTimePointE", steady_time_point},
         {"_ZN2nn4time14GetSpanBetweenEPlRKNS0_20SteadyClockTimePointES4_", span_between_points},
 #endif
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
-#else
-#if defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_XC3)
+#elif defined(GAME_ACNH) || defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_XC3) || defined(GAME_XCX)
 #elif defined(GAME_SSBU) || defined(GAME_TMNT)
         {"_ZN2nn4time19StandardSteadyClock19GetCurrentTimePointEPNS0_20SteadyClockTimePointE", steady_time_point},
         {"_ZN2nn4time14GetSpanBetweenEPlRKNS0_20SteadyClockTimePointES4_", span_between_points},
-#else
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_XCX)
-#else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
         {"_ZN2nn4time23StandardUserSystemClock3nowEv", user_clock_now},
         {"_ZN2nn4time41GetStandardUserSystemClockCurrentTimespecEP8timespec", user_timespec},
@@ -657,9 +592,6 @@ void *runtime_time_override(const char *name) {
 #ifdef GAME_BOTW
         {"_ZN2nn4time19StandardSteadyClock19GetCurrentTimePointEPNS0_20SteadyClockTimePointE", steady_time_point},
         {"_ZN2nn4time14GetSpanBetweenEPlRKNS0_20SteadyClockTimePointES4_", span_between_points},
-#endif
-#endif
-#endif
 #endif
 #endif
         {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeE", to_calendar},
@@ -671,34 +603,17 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", span_between},
         {"_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_", user_difference},
         {"_ZN2nn4time21GetDeviceLocationNameEPNS0_12LocationNameE", location_name},
-#elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_UNICORN)
+#elif defined(GAME_ACNH) || defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_UNICORN)
         {"_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", to_posix_utc},
         {"_ZN2nn4time13ClockSnapshotC1Ev", snapshot_init},
         {"_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", snapshot_create},
         {"_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", span_between},
         {"_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_", user_difference},
-#elif defined(GAME_TOMODACHI)
-        {"_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", to_posix_utc},
-        {"_ZN2nn4time13ClockSnapshotC1Ev", snapshot_init},
-        {"_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", snapshot_create},
-        {"_ZN2nn4time13ClockSnapshot31CreateWithAdjustableSystemClockEPS1_", snapshot_create},
-        {"_ZNK2nn4time13ClockSnapshot33GetStandardUserSystemClockContextEv", snapshot_context},
-        {"_ZNK2nn4time13ClockSnapshot35GetStandardUserSystemClockPosixTimeEv", snapshot_posix},
-        {"_ZNK2nn4time13ClockSnapshot38GetStandardUserSystemClockCalendarTimeEv", snapshot_calendar},
-        {"_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", span_between},
-        {"_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_", user_difference},
-#else
-#if defined(GAME_OT0) || defined(GAME_XC3)
+#elif defined(GAME_OT0) || defined(GAME_XC3)
         {"_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", to_posix_utc},
         {"_ZN2nn4time21GetDeviceLocationNameEPNS0_12LocationNameE", device_location_name},
         {"_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNameE", load_time_zone_rule},
         {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", to_calendar_rule},
-        {"_ZN2nn4time13ClockSnapshotC1Ev", snapshot_init},
-        {"_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", snapshot_create},
-        {"_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", span_between},
-        {"_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_", user_difference},
-#elif defined(GAME_PLA) || defined(GAME_SSBU) || defined(GAME_TMNT)
-        {"_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", to_posix_utc},
         {"_ZN2nn4time13ClockSnapshotC1Ev", snapshot_init},
         {"_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", snapshot_create},
         {"_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", span_between},
@@ -713,11 +628,14 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", snapshot_create},
         {"_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", span_between},
         {"_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_", user_difference},
-#else
-#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD)
+#elif defined(GAME_TOMODACHI)
         {"_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", to_posix_utc},
         {"_ZN2nn4time13ClockSnapshotC1Ev", snapshot_init},
         {"_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", snapshot_create},
+        {"_ZN2nn4time13ClockSnapshot31CreateWithAdjustableSystemClockEPS1_", snapshot_create},
+        {"_ZNK2nn4time13ClockSnapshot33GetStandardUserSystemClockContextEv", snapshot_context},
+        {"_ZNK2nn4time13ClockSnapshot35GetStandardUserSystemClockPosixTimeEv", snapshot_posix},
+        {"_ZNK2nn4time13ClockSnapshot38GetStandardUserSystemClockCalendarTimeEv", snapshot_calendar},
         {"_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", span_between},
         {"_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_", user_difference},
 #elif defined(GAME_XCX)
@@ -733,8 +651,6 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask9GetResultEv", clock_task_ok},
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask14GetFinishEventEv", clock_task_event_get},
 #else
-#if defined(GAME_ACNH) || defined(GAME_KIRBY)
-#else
         {"_ZN2nn4time21GetDeviceLocationNameEPNS0_12LocationNameE", device_location},
         {"_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNameE", load_zone_rule},
         {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", to_calendar_rule},
@@ -745,14 +661,11 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask9StartTaskEv", clock_task_ok},
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask9GetResultEv", clock_task_ok},
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask14GetFinishEventEv", clock_task_event_get},
-#endif
         {"_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", to_posix_utc},
         {"_ZN2nn4time13ClockSnapshotC1Ev", snapshot_init},
         {"_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", snapshot_create},
         {"_ZN2nn4time20CalculateSpanBetweenEPNS_8TimeSpanERKNS0_13ClockSnapshotES5_", span_between},
         {"_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13ClockSnapshotES3_", user_difference},
-#endif
-#endif
 #endif
     };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (!strcmp(name, map[i].name)) return map[i].fn;

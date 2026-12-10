@@ -20,7 +20,6 @@ dread/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 eow/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 fefw/scripts/extract_app_icon.py
 fefw/scripts/locate_shaders.py
-fefw/scripts/ns2_rekey.py
 fefw/scripts/prepare_modules.py
 fefw/third_party/d2r/equiv.py
 fefw/third_party/d2r/nsoimg.py
@@ -91,7 +90,6 @@ totk/ios/tools/install_device.py
 totk/scripts/extract_update_romfs.py
 totk/scripts/install_texture_pack.py
 totk/scripts/locate_shaders.py
-totk/scripts/ns2_rekey.py
 totk/third_party/d2r/equiv.py
 totk/third_party/d2r/structck.py
 unicorn/scripts/extract_app_icon.py

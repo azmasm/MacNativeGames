@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GAMES = ROOT / 'games'
-SHARED_MACROS = {'GAME_BOTW', 'GAME_TOTK', 'GAME_NS2'}   # games/totk's family: set per build by its own Makefile
+SHARED_MACROS = {'GAME_BOTW', 'GAME_TOTK', 'GAME_NS2', 'GAME_LOADS_NRO'}   # games/totk's family (set per build by its own Makefile) and its feature switches
 CLANG = re.compile(r'(xcrun clang|\$\(CLANG\))(?!\+\+)(?=\s)')
 
 
