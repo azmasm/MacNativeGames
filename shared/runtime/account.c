@@ -1,3 +1,6 @@
+#if defined(GAME_KIRBY)
+/* Offline local user identity. Handles are validated; profile survives restarts. */
+#else
 /* Offline local users, one save area each (fs_host.c names the save directory after the user's id). Handles are
    validated; the users survive restarts in <TOTK_PROFILE_DIR>/users.txt. The user in force is the preselected
    one, as on a console: chosen before the game starts (settings_panel.h's User page, from the next launch), and a
@@ -5,22 +8,32 @@
    shared/runtime/account.c: Tears of the Kingdom (and Breath of the Wild, Bananza, Pokopia), Ocarina of Time, Super
    Mario Odyssey and Animal Crossing link it (runtime/account.c in each); a profile from before the users keeps its
    account.uid identity as the user "Local", so its save area stays the one in use. */
+#endif
 #include "runtime.h"
+#if defined(GAME_KIRBY)
+#else
 #include "game_version.h"   /* GAME_ODYSSEY / GAME_ACNH: the game this link builds (game_version.h is per game) */
 void hle_signal_system_event(void *event);
 #include "users.h"
+#endif
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <unistd.h>
 #include <errno.h>
+#if defined(GAME_KIRBY)
+#else
 #include <dirent.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
 typedef struct{uint64_t lo,hi;} Uid;
 typedef struct{Uid uid;uint64_t token;} UserHandle;
+#if defined(GAME_KIRBY)
+static Uid local;
+#else
 static Uid local;   /* the user this run opened with; runtime_users_choose never touches it */
 static RuntimeUser users[RUNTIME_USERS_MAX];
 static int usersCount,usersActive,externalSaveMode;   /* usersActive: the user the next launch opens with */
@@ -33,6 +46,7 @@ static char usersDir[4096];
 #else
 #define ACCOUNT_NICKNAME_BYTES 32
 #endif
+#endif
 /* Canaries around the lock: an intermittent hang showed this mutex's internal words changed while nobody held it. */
 #define GUARD 0x6163636f756e7447ULL
 static struct{uint64_t pre[8];pthread_mutex_t m;uint64_t post[8];} guarded={{GUARD,GUARD,GUARD,GUARD,GUARD,GUARD,GUARD,GUARD},PTHREAD_MUTEX_INITIALIZER,{GUARD,GUARD,GUARD,GUARD,GUARD,GUARD,GUARD,GUARD}};
@@ -43,6 +57,8 @@ static void lock_acquire(void){check_guard();pthread_mutex_lock(&lock_);uint64_t
 static void lock_release(void){lock_owner=0;pthread_mutex_unlock(&lock_);check_guard();}
 uint64_t runtime_account_lock_owner(void){const uint32_t *w=(const uint32_t *)(const void *)&guarded;fprintf(stderr,"[totk-dump] account lock with guards @%p:",(void *)&guarded);for(unsigned i=0;i<sizeof(guarded)/4;i++)fprintf(stderr," %08x",w[i]);fputc('\n',stderr);return lock_owner;}
 static uint64_t tokens[64],nextToken=1;
+#if defined(GAME_KIRBY)
+#else
 
 static const RuntimeUser *user_of(const Uid *uid){for(int i=0;i<usersCount;i++)if(users[i].lo==uid->lo&&users[i].hi==uid->hi)return &users[i];return NULL;}
 static void hex32(char out[33],const RuntimeUser *u){snprintf(out,33,"%016llx%016llx",(unsigned long long)u->hi,(unsigned long long)u->lo);}
@@ -106,8 +122,11 @@ static int users_file_load(void){
  }
  fclose(f);return marked;
 }
+#endif
 static void initialize(void){
  lock_acquire();if(local.lo||local.hi){lock_release();return;}
+#if defined(GAME_KIRBY)
+#else
 #ifdef RUNTIME_EXTERNAL_SAVE   /* runtime.h: only where fs_host.c mounts DM_SAVE; elsewhere the saves stay under their own user */
  const char *dmSave=getenv("DM_SAVE");
  if(dmSave&&*dmSave){
@@ -121,8 +140,17 @@ static void initialize(void){
  }
 #endif
  externalSaveMode=0;
+#endif
  const char *dir=getenv("TOTK_PROFILE_DIR");if(!dir)dir="user-data";
  if(mkdir(dir,0700)&&errno!=EEXIST)runtime_fail("create local account directory");
+#if defined(GAME_KIRBY)
+ char path[4096];if(snprintf(path,sizeof(path),"%s/account.uid",dir)>=(int)sizeof(path))runtime_fail("local account path length");
+ int fd=open(path,O_RDWR|O_CREAT|O_NOFOLLOW,0600);if(fd<0||flock(fd,LOCK_EX))runtime_fail("open local account identity");
+ struct stat st;if(fstat(fd,&st)||!S_ISREG(st.st_mode))runtime_fail("invalid local account identity file");
+ if(st.st_size==0){do{arc4random_buf(&local,sizeof(local));}while(!local.lo&&!local.hi);if(write(fd,&local,sizeof(local))!=sizeof(local)||fsync(fd))runtime_fail("persist local account identity");}
+ else if(st.st_size!=sizeof(local)||pread(fd,&local,sizeof(local),0)!=sizeof(local)||(!local.lo&&!local.hi))runtime_fail("corrupt local account identity");
+ close(fd);lock_release();fprintf(stderr,"[totk] persistent local account initialized\n");
+#else
  if(snprintf(usersDir,sizeof usersDir,"%s",dir)>=(int)sizeof usersDir)runtime_fail("local account path length");
  int marked=users_file_load();
  if(!usersCount){
@@ -152,15 +180,41 @@ loaded:
  local.lo=users[usersActive].lo;local.hi=users[usersActive].hi;
  lock_release();
  fprintf(stderr,"[totk] %d local user(s), \"%s\" in force\n",usersCount,users[usersActive].name);
+#endif
 }
 static bool same(const Uid *uid){return uid&&uid->lo==local.lo&&uid->hi==local.hi;}
 static bool valid(const UserHandle *handle){if(!handle||!same(&handle->uid))return false;for(unsigned i=0;i<64;i++)if(tokens[i]&&tokens[i]==handle->token)return true;return false;}
 static unsigned preselected(UserHandle *out){if(!out)runtime_fail("account null user handle");initialize();lock_acquire();for(unsigned i=0;i<64;i++)if(!tokens[i]){tokens[i]=nextToken++;*out=(UserHandle){local,tokens[i]};lock_release();return 1;}lock_release();return 0;}
+#if defined(GAME_KIRBY)
+/* Odyssey calls the Result-returning variant after Initialize. The SDK variant
+   expects Switch account state that the native local-account host does not use. */
+static uint32_t open_preselected(UserHandle *out){return preselected(out)?0:0x7c67;}
+#endif
 static uint32_t user_id(Uid *out,const UserHandle *handle){lock_acquire();bool ok=out&&valid(handle);if(ok)*out=local;lock_release();return ok?0:0x7c67;}
+#if defined(GAME_KIRBY)
+static uint32_t last_opened_user(Uid *out){if(!out)return 0x7c67;initialize();*out=local;return 0;}
+#endif
 static void close_user(const UserHandle *handle){lock_acquire();if(!valid(handle))runtime_fail("invalid local account handle close");for(unsigned i=0;i<64;i++)if(tokens[i]==handle->token){tokens[i]=0;break;}lock_release();}
+#if defined(GAME_KIRBY)
+static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();*out=same(uid);return 0;}
+static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!same(uid))return 0x7c67;memset(out,0,33);memcpy(out,"Local",5);return 0;}
+static int query_play_stats_uid(void *out, const void *uid, const uint64_t *app_id, int count) {
+    (void)uid; (void)app_id;
+    if (out && count > 0) memset(out, 0, (size_t)count * 16);
+    return count > 0 ? count : 0;
+}
+static int query_play_stats(void *out, const uint64_t *app_id, int count) {
+    (void)app_id;
+    if (out && count > 0) memset(out, 0, (size_t)count * 16);
+    return count > 0 ? count : 0;
+}
+#else
 static uint32_t existence(unsigned char *out,const Uid *uid){if(!out||!uid)return 0x7c67;initialize();lock_acquire();*out=user_of(uid)!=NULL;lock_release();return 0;}
 static uint32_t nickname(char *out,const Uid *uid){initialize();if(!out||!uid)return 0x7c67;lock_acquire();const RuntimeUser *u=user_of(uid);if(u){memset(out,0,ACCOUNT_NICKNAME_BYTES);memcpy(out,u->name,strlen(u->name));}lock_release();return u?0:0x7c67;}
+#endif
 void runtime_account_uid(uint64_t out[2]){initialize();out[0]=local.lo;out[1]=local.hi;}
+#if defined(GAME_KIRBY)
+#else
 
 /* ---------- the settings panel's User page (runtime/users.h) ---------- */
 int runtime_users_get(RuntimeUser *out,int max){
@@ -248,7 +302,18 @@ static int query_play_stats(void *out,const uint64_t *app_id,int count){
    Initialize; the SDK's own variant expects Switch account state this host does not keep. */
 static uint32_t open_preselected_result(UserHandle *out){return preselected(out)?0:0x7c67;}
 #endif
+#endif
 void *runtime_account_override(const char *name){
+#if defined(GAME_KIRBY)
+ static const struct{const char *name;void *fn;} entries[]={
+ {"_ZN2nn7account10InitializeEv",initialize},{"_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",preselected},
+ {"_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",open_preselected},
+ {"_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE",last_opened_user},
+ {"_ZN2nn7account9CloseUserERKNS0_10UserHandleE",close_user},{"_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",user_id},
+ {"_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",existence},{"_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",nickname},
+ {"_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsERKNS_7account3UidEPKNS_13ApplicationIdEi",query_play_stats_uid},
+ {"_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsEPKNS_13ApplicationIdEi",query_play_stats}};
+#else
 #ifdef GAME_ODYSSEY
 /* Super Mario Odyssey (games/odyssey, linked here since 2026-11-17) keeps the entries its single-user account.c had: its SDK
    is statically linked, so every entry below replaces game code, and the network-service and AsyncContext ones the other
@@ -296,6 +361,7 @@ void *runtime_account_override(const char *name){
  ,{"_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsEPKNS_13ApplicationIdEi",query_play_stats}
 #endif
  };
+#endif
 #endif
  for(unsigned i=0;i<sizeof(entries)/sizeof(*entries);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;
 }

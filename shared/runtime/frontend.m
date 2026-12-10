@@ -10,17 +10,41 @@
 #include "game_version.h"
 #import "mng_active.h"   /* the day's report of active players (on unless turned off in the Launcher's settings) */
 #include "totk_ui_lang.h"
+#if defined(GAME_ACNH)
+#include "gamepad_layout.h"
+#elif defined(GAME_KIRBY)
+#include "kirby_preferences.h"
+#else
 #include "gamepad_layout.h"
 #import "playtime.h"
+#endif
 #include "../third_party/d2r_gfx/gfx/nvn/totk_mfx_mode.h"
+#if defined(GAME_ACNH)
+#include "../third_party/d2r_gfx/gfx/nvn/fps_overlay.h"
+#import "playtime.h"
+#elif defined(GAME_KIRBY)
+int mfxup_output_enabled(void);
+#else
 #include "../third_party/d2r_gfx/gfx/nvn/fps_overlay.h"
 int mfxup_output_enabled(void);
+#endif
 static NSWindow *window;
 uint64_t dm_nvn_frame_count(void);   /* gfx/nvn/hle_nvn.c: game frames presented so far */
 static CAMetalLayer *metalLayer;
 static NSView *bootOverlay;
 static NSTextField *bootStage,*bootDetail;
 static NSProgressIndicator *bootProgress;
+#if defined(GAME_ACNH)
+static NSView *hudBox;   /* the FPS / shader / load box (TOTKHudBox), hidden with TOTK_HUD=corners */
+static NSView *fpsGraphBox;
+static int fpsGraphEnabled;
+/* The settings panel (key 1, settings_panel.h) and the text entry bar: while one is open the game gets no keyboard or
+   mouse input. */
+static int settingsOpen,textEntryOpen;
+static void settings_show(int open);
+#elif defined(GAME_KIRBY)
+static NSView *shortcutHelp;
+#else
 static NSView *hudBox;   /* the FPS / shader / load box (TOTKHudBox), nil with TOTK_HUD=corners */
 static NSView *fpsGraphBox;
 static int fpsGraphEnabled;
@@ -36,9 +60,42 @@ static int textEntryOpen;
 static void front_mouse_update(void);
 int taa_enabled(void);   /* third_party/d2r_gfx/gfx/nvn/totk_taa.m: edge smoothing in the settings panel */
 void taa_set(int on);
+#endif
 static uint64_t bootStartNS;
 static _Atomic uint64_t presentedFrames;
 static _Atomic int warmPending;
+#if defined(GAME_ACNH)
+/* Counts foreground time after warm-up, including menus, like Screen Time (as games/totk: the corner box's playtime line,
+   the session and the total kept in <TOTK_PROFILE_DIR>/playtime.json, beside the save folder, never inside it). */
+static TOTKPlaytime *playtime;
+static NSTimer *playtimeTimer;
+static BOOL playtimeSleeping;
+static void front_playtime_tick(BOOL stopping) {
+ if(!playtime)return;
+ BOOL running=!stopping&&!playtimeSleeping&&NSApp.isActive&&window.isKeyWindow
+  &&!window.miniaturized&&atomic_load(&presentedFrames)&&!atomic_load(&warmPending);
+ [playtime tick:runtime_now_ns()/1e9 active:running];
+ if(stopping)[playtime save];
+}
+static void front_playtime_start(void) {
+ const char *profile=getenv("TOTK_PROFILE_DIR");
+ NSString *dir=[NSString stringWithUTF8String:profile?profile:"user-data"];
+ playtime=[[TOTKPlaytime alloc] initWithPath:[dir stringByAppendingPathComponent:@"playtime.json"]];
+ /* Keep counting independent of HUD visibility, the legacy corner layout and its refresh timer. */
+ playtimeTimer=[NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;front_playtime_tick(NO);}];
+ [NSRunLoop.mainRunLoop addTimer:playtimeTimer forMode:NSRunLoopCommonModes];
+ NSNotificationCenter *nc=NSWorkspace.sharedWorkspace.notificationCenter;
+ for(NSString *name in @[NSWorkspaceWillSleepNotification,NSWorkspaceScreensDidSleepNotification,NSWorkspaceSessionDidResignActiveNotification])
+  [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+   (void)n;front_playtime_tick(YES);playtimeSleeping=YES;
+  }];
+ for(NSString *name in @[NSWorkspaceDidWakeNotification,NSWorkspaceScreensDidWakeNotification,NSWorkspaceSessionDidBecomeActiveNotification])
+  [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+   (void)n;playtimeSleeping=NO;[playtime tick:runtime_now_ns()/1e9 active:NO];
+  }];
+}
+#elif defined(GAME_KIRBY)
+#else
 /* Counts foreground time after warm-up, including menus, like Screen Time.
    Diagnostic profiles have their own counter and never update the user's file. */
 static TOTKPlaytime *playtime;
@@ -68,12 +125,16 @@ static void front_playtime_start(void) {
    (void)n;playtimeSleeping=NO;[playtime tick:runtime_now_ns()/1e9 active:NO];
   }];
 }
+#endif
 static CVDisplayLinkRef displayLink;
 static _Atomic int focused;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 /* Refresh rate of the window's screen, sampled on the main thread by front_sync_drawable. 0 until its first call, which
    runtime_front_run makes when the window opens, before the game can present; render threads read it (mtl_display_hz). */
 static _Atomic int frontDisplayHz;
 int runtime_front_display_hz(void){return atomic_load(&frontDisplayHz);}
+#endif
 static pthread_mutex_t vsyncLock=PTHREAD_MUTEX_INITIALIZER;
 static void *vsyncEvents[16];
 static unsigned vsyncCount;
@@ -81,17 +142,27 @@ void hle_bind_system_event(void *,int);
 void hle_signal_system_event(void *);
 static void front_update_awake(void);
 static int window_closing;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 int runtime_front_window_visible(void);   /* below: 1 seen, 0 covered, -1 not known yet */
+#endif
 void *front_metal_layer(void){return (__bridge void *)metalLayer;}
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 /* The start-up screen goes once a frame was presented and the warm-up is done: the player sees the game from here on. */
 static void boot_overlay_hide(void){
  if(!bootOverlay||bootOverlay.hidden)return;
  bootOverlay.hidden=YES;
 }
+#endif
 void front_frame_presented(void){
  if(atomic_fetch_add_explicit(&presentedFrames,1,memory_order_relaxed)==0){
   fprintf(stderr,"[totk-boot] %.3f first presented frame\n",(runtime_now_ns()-bootStartNS)/1e9);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+  dispatch_async(dispatch_get_main_queue(), ^{if(!atomic_load(&warmPending))bootOverlay.hidden=YES;});
+#else
   dispatch_async(dispatch_get_main_queue(), ^{if(!atomic_load(&warmPending))boot_overlay_hide();});
+#endif
  }
 }
 void runtime_boot_progress(const char *stage,uint64_t done,uint64_t total){
@@ -133,8 +204,13 @@ void runtime_warm_progress(uint64_t done,uint64_t total,uint64_t shaders,uint64_
   if(!bootOverlay||bootOverlay.hidden)return;
   double percent=total ? fmin(100.0,(double)done/(double)total*100.0) : 100.0;
   bootStage.stringValue=[NSString stringWithFormat:@(TOTK_UI("预热着色器与管线 %.0f%%","Warming shaders and pipelines %.0f%%")),floor(percent)];
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+  bootDetail.stringValue=[NSString stringWithFormat:@(TOTK_UI("已处理 %llu/%llu 项 · 着色器 %llu/%llu · 管线 %llu/%llu","%llu/%llu items · shaders %llu/%llu · pipelines %llu/%llu")),
+      (unsigned long long)done,(unsigned long long)total,(unsigned long long)shaders,(unsigned long long)shader_total,
+#else
   bootDetail.stringValue=[NSString stringWithFormat:@(TOTK_UI("着色器 %llu/%llu · 管线 %llu/%llu","shaders %llu/%llu · pipelines %llu/%llu")),
       (unsigned long long)shaders,(unsigned long long)shader_total,
+#endif
       (unsigned long long)pipelines,(unsigned long long)pipeline_total];
   bootProgress.indeterminate=NO;
   bootProgress.doubleValue=percent;
@@ -142,7 +218,11 @@ void runtime_warm_progress(uint64_t done,uint64_t total,uint64_t shaders,uint64_
 }
 void runtime_warm_done(void){
  atomic_store(&warmPending,0);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+ dispatch_async(dispatch_get_main_queue(), ^{if(atomic_load(&presentedFrames))bootOverlay.hidden=YES;});
+#else
  dispatch_async(dispatch_get_main_queue(), ^{if(atomic_load(&presentedFrames))boot_overlay_hide();});
+#endif
 }
 uint64_t front_game_res(int docked){(void)docked;return (720ULL<<32)|1280;}
 /* TOTK_ASSUME_FOCUS=1: unattended test runs. macOS refuses to activate an app launched from the background while the user is working in
@@ -158,8 +238,25 @@ static unsigned vsync_divide(void){static unsigned v;if(!v){const char *e=getenv
 static CVReturn vsync_callback(CVDisplayLinkRef link,const CVTimeStamp *now,const CVTimeStamp *output,CVOptionFlags flags,CVOptionFlags *out,void *ctx){
  (void)link;(void)now;(void)output;(void)flags;(void)out;(void)ctx;
  static unsigned tick;if(vsync_divide()>1&&tick++%vsync_divide())return kCVReturnSuccess;
+#if defined(GAME_ACNH)
+ /* The Switch display runs at 60 Hz and Animal Crossing paces its frames by VI vsync counts. Signalled on every refresh of a
+    120 Hz panel, its loop ran ahead of its 30 Hz logic and filled the gaps by re-presenting the last scene without the
+    UI pass: the HUD blinked. Keep a 60 Hz schedule whatever the Mac's refresh rate (as games/wonder in Kolkka's fork). */
+ {static uint64_t next;uint64_t t=runtime_now_ns();const uint64_t period=16666667;
+  if(next&&t+2000000<next)return kCVReturnSuccess;
+  next=next&&t<next+3*period?next+period:t+period;}
+#elif defined(GAME_KIRBY)
+ /* The Switch display runs at 60 Hz and Kirby paces its frames by VI vsync counts. Signalled on every refresh of a
+    120 Hz panel, its loop ran ahead of its 30 Hz logic and filled the gaps by re-presenting the last scene without the
+    UI pass: the HUD blinked. Keep a 60 Hz schedule whatever the Mac's refresh rate (as games/wonder in Kolkka's fork). */
+ {static uint64_t next;uint64_t t=runtime_now_ns();const uint64_t period=16666667;
+  if(next&&t+2000000<next)return kCVReturnSuccess;
+  next=next&&t<next+3*period?next+period:t+period;}
+#endif
  pthread_mutex_lock(&vsyncLock);for(unsigned i=0;i<vsyncCount;i++)hle_signal_system_event(vsyncEvents[i]);pthread_mutex_unlock(&vsyncLock);return kCVReturnSuccess;
 }
+#if defined(GAME_KIRBY)
+#else
 /* 1 / 0: the modifier key e (a flag change) is down / up; -1: not one the layout takes (Command, Caps Lock, fn). Each side
    has its own device bit; a flag change without them (a synthesized event) goes by the shared flag. */
 static int front_modifier_down(NSEvent *e){
@@ -172,18 +269,118 @@ static int front_modifier_down(NSEvent *e){
  if(!(f&shared))return 0;
  return f&pair?!!(f&side):1;
 }
+#endif
 @interface TOTKInputView:NSView
+#if defined(GAME_ACNH)
+-(void)setCursorAutoHideEnabled:(BOOL)enabled;
+#elif defined(GAME_KIRBY)
+#else
 @property(strong) NSTimer *cursorHideTimer;
 @property BOOL cursorAutoHideActive;
 @property BOOL cursorIsHidden;
 -(void)setCursorAutoHideEnabled:(BOOL)enabled;
+#endif
 @end
+#if defined(GAME_ACNH)
+/* The shared settings panel (settings_panel.h) and the mouse: Animal Crossing's pointer stays free (nothing to aim), so there
+   is no mouse mode to hand over when the panel opens or closes; the panel only needs the pointer shown while it is open
+   (front_start_cursor_hiding hides it after 3 s without moving). */
+static void front_mouse_update(void){}
+#endif
 @implementation TOTKInputView
 -(BOOL)acceptsFirstResponder{return YES;}
+#if defined(GAME_ACNH)
+-(void)setCursorAutoHideEnabled:(BOOL)enabled{if(!enabled)[NSCursor setHiddenUntilMouseMoves:NO];}
+/* While the settings panel is open only key 1 (it closes the panel, runtime/input.c) and Esc (closes it here, not the
+   game's B) do anything; releases still go through so nothing stays held. */
+-(void)keyDown:(NSEvent *)e{[NSCursor setHiddenUntilMouseMoves:YES];if(textEntryOpen)return;if(settingsOpen&&e.keyCode!=18){if(e.keyCode==53)settings_show(0);return;}runtime_input_key(e.keyCode,1);}
+#elif defined(GAME_KIRBY)
+-(void)keyDown:(NSEvent *)e{[NSCursor setHiddenUntilMouseMoves:YES];runtime_input_key(e.keyCode,1);}
+#else
 /* While the settings panel is open only key 1 (it closes the panel, runtime/input.c) and Esc (closes it here, not the game's
    menu) do anything; releases still go through so nothing stays held. */
 -(void)keyDown:(NSEvent *)e{if(textEntryOpen)return;if(settingsOpen&&e.keyCode!=18){if(e.keyCode==53)settings_show(0);return;}runtime_input_key(e.keyCode,1);}
+#endif
 -(void)keyUp:(NSEvent *)e{runtime_input_key(e.keyCode,0);}
+#if defined(GAME_ACNH)
+/* Shift, Control and Option, left and right apart, are keys of the layout (keyboard_map.h); they come as flag changes.
+   While the settings panel or text entry is open only their releases go through. */
+-(void)flagsChanged:(NSEvent *)e{int down=front_modifier_down(e);if(down>=0&&(!(settingsOpen||textEntryOpen)||!down))runtime_input_key(e.keyCode,down);}
+/* The mouse's buttons over the game picture are inputs of the layout (keyboard_map.h: the left talks, the right picks up,
+   the wheel click the tool ring, the side buttons the d-pad); the pointer stays free (Animal Crossing has nothing to aim). */
+-(void)mouseDown:(NSEvent *)e{(void)e;if(!settingsOpen&&!textEntryOpen)runtime_input_mouse(0,1);}
+-(void)mouseUp:(NSEvent *)e{(void)e;runtime_input_mouse(0,0);}
+-(void)rightMouseDown:(NSEvent *)e{(void)e;if(!settingsOpen&&!textEntryOpen)runtime_input_mouse(1,1);}   /* no context menu */
+-(void)rightMouseUp:(NSEvent *)e{(void)e;runtime_input_mouse(1,0);}
+-(void)otherMouseDown:(NSEvent *)e{if(!settingsOpen&&!textEntryOpen)runtime_input_mouse((int)e.buttonNumber,1);}   /* 2 middle, 3 and 4 the side buttons */
+-(void)otherMouseUp:(NSEvent *)e{runtime_input_mouse((int)e.buttonNumber,0);}
+#elif defined(GAME_KIRBY)
+-(void)flagsChanged:(NSEvent *)e{if(e.keyCode==56)runtime_input_key(56,!!(e.modifierFlags&NSEventModifierFlagShift));if(e.keyCode==58)runtime_input_key(58,!!(e.modifierFlags&NSEventModifierFlagOption));}
+@end
+/* Text attributes of the corner box (main thread). monospacedSystemFontOfSize:weight: is declared nonnull but returns
+   nil now and then on macOS 27 while other threads of the process make fonts, and a nil value in an NSDictionary
+   literal throws; the box's first refresh runs before [NSApp run], where a throw ends the app. So refresh makes its
+   font once and keeps it (a nil one is made again the next time), and this leaves a nil value out: the text is then
+   drawn in the default font. */
+static NSDictionary *hud_text_style(NSFont *font,NSColor *color) {
+ NSMutableDictionary *style=[NSMutableDictionary dictionaryWithCapacity:2];
+ if(font)style[NSFontAttributeName]=font;
+ if(color)style[NSForegroundColorAttributeName]=color;
+ return style;
+}
+@interface TOTKShortcutHelp:NSView
+@property(strong) NSTextField *label;
+@property(strong) NSTimer *timer;
+@property NSSize textSize;
+-(void)position;
+-(void)refresh;
+@end
+/* Compact HUD (default): one small box in the window's top-right corner with the FPS, shader and load lines (published by
+   gfx/nvn/fps_overlay.c, refreshed twice a second) above the shortcuts. TOTK_HUD=corners: the lines stay in the picture's
+   corners and this is the larger centred shortcut box. */
+@implementation TOTKShortcutHelp
+static NSString *shortcut_text(void){
+ const char *interp;
+ switch(mfx_enabled()){
+  case MFX_30:interp="30+30";break;
+  case MFX_HALF:interp=TOTK_UI("刷新率一半","half refresh rate");break;
+  case MFX_MAX:interp=TOTK_UI("不限帧","unlimited");break;
+  default:interp=TOTK_UI("关闭","off");break;
+ }
+ if(!runtime_kirby_settings_available())
+  return [NSString stringWithFormat:@(TOTK_UI("快捷键说明\n1  提示：全部 → 只显示 FPS → 隐藏\n2  补帧：当前 %@（按键切换）","Shortcuts\n1  Overlays: all → FPS only → off\n2  Interpolation: %@ (current; press to cycle)")),[NSString stringWithUTF8String:interp]];
+ NSString *res=runtime_kirby_fixed_res()?@(TOTK_UI("固定 1920×1080","fixed 1920×1080")):@(TOTK_UI("动态（游戏默认）","dynamic (game default)"));
+ return [NSString stringWithFormat:@(TOTK_UI("快捷键说明\n1  提示：全部 → 只显示 FPS → 隐藏\n2  补帧：当前 %@（按键切换）\n3  分辨率：当前 %@（按键切换）\n4  帧率：当前 %d FPS（按键切换）",
+  "Shortcuts\n1  Overlays: all → FPS only → off\n2  Interpolation: %@ (current; press to cycle)\n3  Resolution: %@ (current; press to switch)\n4  Frame rate: %d FPS (current; press to switch)")),
+  [NSString stringWithUTF8String:interp],res,runtime_kirby_fps()];
+}
+-(instancetype)initWithFrame:(NSRect)frame{if((self=[super initWithFrame:frame])){int compact=hud_compact();self.wantsLayer=YES;self.layer.backgroundColor=[NSColor colorWithCalibratedWhite:0.04 alpha:compact?0.72:0.86].CGColor;self.layer.cornerRadius=compact?7:14;self.layer.borderWidth=1;self.layer.borderColor=[NSColor colorWithCalibratedWhite:1 alpha:compact?0.14:0.2].CGColor;
+ self.label=[NSTextField labelWithString:shortcut_text()];self.label.font=[NSFont systemFontOfSize:17 weight:NSFontWeightMedium];self.label.textColor=NSColor.whiteColor;self.label.alignment=NSTextAlignmentCenter;self.label.maximumNumberOfLines=0;self.label.lineBreakMode=NSLineBreakByWordWrapping;self.label.frame=NSInsetRect(self.bounds,20,18);self.label.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;[self addSubview:self.label];
+ if(compact){self.label.alignment=NSTextAlignmentLeft;self.label.lineBreakMode=NSLineBreakByClipping;}
+ [self refresh];__weak TOTKShortcutHelp *weak=self;self.timer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;[weak refresh];}];}return self;}
+-(void)refresh{
+ int minimal=fps_overlay_hud_mode()==2;
+ if(!hud_compact()){self.label.stringValue=minimal?@"":shortcut_text();return;}
+ static NSFont *monoFont;   // made once (hud_text_style)
+ NSFont *mono=monoFont?:(monoFont=[NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightMedium]),*small=[NSFont systemFontOfSize:10];
+ NSColor *green=[NSColor colorWithCalibratedRed:80/255.0 green:1 blue:120/255.0 alpha:1],*yellow=[NSColor colorWithCalibratedRed:1 green:230/255.0 blue:40/255.0 alpha:1];
+ NSMutableAttributedString *a=[NSMutableAttributedString new];
+ for(int i=0;i<(minimal?1:3);i++){char t[128];int hl=0;if(!hud_snapshot(i,t,sizeof t,&hl))continue;
+  [a appendAttributedString:[[NSAttributedString alloc] initWithString:[([NSString stringWithUTF8String:t] ?: @"") stringByAppendingString:@"\n"] attributes:hud_text_style(mono,hl?yellow:green)]];}
+ if(minimal){if(a.length)[a deleteCharactersInRange:NSMakeRange(a.length-1,1)];}
+ else if(a.length){NSMutableParagraphStyle *gap=[NSMutableParagraphStyle new];gap.paragraphSpacingBefore=4;
+  [a appendAttributedString:[[NSAttributedString alloc] initWithString:shortcut_text() attributes:@{NSFontAttributeName:small,NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:0.75 alpha:1],NSParagraphStyleAttributeName:gap}]];}
+ else [a appendAttributedString:[[NSAttributedString alloc] initWithString:shortcut_text() attributes:@{NSFontAttributeName:small,NSForegroundColorAttributeName:[NSColor colorWithCalibratedWhite:0.75 alpha:1]}]];
+ if([a isEqualToAttributedString:self.label.attributedStringValue])return;
+ self.label.attributedStringValue=a;NSSize z=[self.label sizeThatFits:NSMakeSize(CGFLOAT_MAX,CGFLOAT_MAX)];self.textSize=NSMakeSize(ceil(z.width),ceil(z.height));[self position];}
+-(NSView *)hitTest:(NSPoint)p{(void)p;return nil;}
+-(void)viewDidMoveToSuperview{[super viewDidMoveToSuperview];[self position];}
+-(void)layout{[super layout];[self position];}
+-(void)position{if(!self.superview)return;NSRect f,in;
+ if(hud_compact()){CGFloat w=self.textSize.width+16,h=self.textSize.height+10,m=10;f=NSMakeRect(floor(self.superview.bounds.size.width-w-m),floor(self.superview.bounds.size.height-h-m),w,h);in=NSMakeRect(8,5,self.textSize.width,self.textSize.height);}
+ else{CGFloat w=MIN(560,MAX(280,self.superview.bounds.size.width-40)),h=168;f=NSMakeRect(floor((self.superview.bounds.size.width-w)/2),floor((self.superview.bounds.size.height-h)/2),w,h);in=NSInsetRect(NSMakeRect(0,0,w,h),20,18);}
+ if(!NSEqualRects(self.frame,f))self.frame=f;self.label.frame=in;}
+#else
 /* Shift, Control and Option, left and right apart, are keys of the layout (keyboard_map.h); they come as flag changes.
    While the settings panel or text entry is open only their releases go through. */
 -(void)flagsChanged:(NSEvent *)e{int down=front_modifier_down(e);if(down>=0&&(!(settingsOpen||textEntryOpen)||!down))runtime_input_key(e.keyCode,down);}
@@ -221,7 +418,43 @@ static int front_modifier_down(NSEvent *e){
   self.window.acceptsMouseMovedEvents=mouseHeld;
  }
 }
+#endif
 @end
+#if defined(GAME_ACNH)
+#include "hud_box.h"   /* shared/runtime/hud_box.h: the corner box and the FPS graph (as the Zelda games) */
+/* The capture button (gamepad.m), the screenshot key (P) and a controller button held 3 s: a picture of the game's next
+   frame, saved as a PNG (screenshot.h, shared with games/totk). Its folder is the 截图分享 page's row, so that header comes
+   before settings_panel.h; a probe that links this file without the renderer offers its own picture and write. */
+#if defined(__APPLE__) && TARGET_OS_OSX
+#define TOTK_SCREENSHOT_WINDOW 1
+#endif
+#if defined(TOTK_SCREENSHOT_WINDOW) && !defined(TOTK_SCREENSHOT_PICTURE)
+/* The renderer's next frame: mtl_grab_next_game_frame (third_party/d2r_gfx/gfx/nvn/nvn_mtl.m) has the present thread copy
+   the game's own frame -- the source texture before the output upscale, no letterbox bars -- and hands the picture over
+   when the GPU is done, so neither the main thread nor the game waits. Weak, so a probe links this file without the
+   renderer and answers with no picture. */
+extern void mtl_grab_next_present(void (^cb)(CGImageRef img)) __attribute__((weak_import));
+extern void mtl_grab_next_game_frame(void (^cb)(CGImageRef img)) __attribute__((weak_import));
+static void screenshot_picture(void (^cb)(CGImageRef img)) {
+    if (mtl_grab_next_game_frame) mtl_grab_next_game_frame(cb);
+    else if (mtl_grab_next_present) mtl_grab_next_present(cb);
+    else cb(NULL);
+}
+#define TOTK_SCREENSHOT_PICTURE screenshot_picture
+#endif
+#include "screenshot.h"
+#include "settings_panel.h"
+#if defined(TOTK_SCREENSHOT_WINDOW)
+#include "shot_upload.h"   /* 截图分享: with its switch on, each saved screenshot is shared (screenshot.h totk_screenshot_shared) */
+#else
+static void screenshot_request(void) {}   /* gamepad.m calls the hook; there is nothing to take a picture with here */
+#endif
+#elif defined(GAME_KIRBY)
+/* Key 1 and the Settings menu: all overlays -> FPS only -> off, kept in the app's preferences (KirbyOverlays). */
+static void front_overlays_apply(int mode){fps_overlay_set_hud_mode(mode);[NSUserDefaults.standardUserDefaults setInteger:mode forKey:@"KirbyOverlays"];
+ dispatch_async(dispatch_get_main_queue(), ^{shortcutHelp.hidden=mode==0||(mode==2&&!hud_compact());[(TOTKShortcutHelp *)shortcutHelp refresh];});}
+void runtime_shortcut_help_toggle(void){int m=fps_overlay_hud_mode();front_overlays_apply(m==1?2:m==2?0:1);}
+#else
 static void front_mouse_update(void){   /* main thread; also runtime/gamepad.m's hook when mouse mode changes */
  BOOL want=window&&runtime_mouse_enabled()&&window.isKeyWindow&&!textEntryOpen&&!settingsOpen;
  if(want==mouseHeld)return;
@@ -323,6 +556,7 @@ static void front_menubar_fps(void){   // starts the refresh once the window exi
   if(fpsMenu&&![fpsMenu.title isEqualToString:title]){fpsMenu.title=title;fpsMenuItem.title=title;}
   front_title_fps(title);}];
 }
+#endif
 /* The drawable follows the window's pixel size; the present pass scales the game picture (1920x1080 docked) into it and
    keeps 16:9 (black bars on other shapes), so a larger window or full screen shows the game at its own resolution instead
    of a fixed small drawable that the compositor stretches. */
@@ -330,8 +564,24 @@ static void front_menubar_fps(void){   // starts the refresh once the window exi
    scales it down for the screen. It lets a test exercise the 2K output path (a 2560x1440 picture) on a screen smaller than
    that (2026-10-17: the Mac reported a 1920x1080 display); the desktop launcher never sets it. */
 static CGFloat drawable_scale(void){static CGFloat f=-1;if(f<0){const char *e=getenv("TOTK_DRAWABLE_SCALE");f=e?atof(e):1;if(f<0.25||f>4)f=1;}return f;}
+#if defined(GAME_ACNH)
+/* frame_rate.c: the fastest refresh rate among the connected screens (120 on a ProMotion or 120 Hz external display). */
+int runtime_display_max_hz(void){NSInteger hz=0;for(NSScreen *sc in NSScreen.screens)hz=MAX(hz,sc.maximumFramesPerSecond);return (int)hz;}
+/* game_patches.c (自适应窗口分辨率 at the start): the largest screen's pixels, the size the canvas may have to cover.
+   CoreGraphics, safe on the game's loader thread. 0 without a screen. */
+int runtime_display_max_px(unsigned *w,unsigned *h){
+ CGDirectDisplayID ids[16];uint32_t n=0;unsigned bw=0,bh=0;
+ if(CGGetActiveDisplayList(16,ids,&n)!=kCGErrorSuccess)return 0;
+ for(uint32_t i=0;i<n;i++){CGDisplayModeRef mode=CGDisplayCopyDisplayMode(ids[i]);if(!mode)continue;
+  unsigned pw=(unsigned)CGDisplayModeGetPixelWidth(mode),ph=(unsigned)CGDisplayModeGetPixelHeight(mode);CGDisplayModeRelease(mode);
+  if((double)pw*ph>(double)bw*bh){bw=pw;bh=ph;}}
+ if(!bw||!bh)return 0;*w=bw;*h=bh;return 1;
+}
+#endif
 static void front_sync_drawable(void){
  NSView *v=window.contentView;if(!v||!metalLayer)return;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
  NSScreen *screen=window.screen?:NSScreen.mainScreen;
  CGDirectDisplayID display=[screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
  CGDisplayModeRef mode=display?CGDisplayCopyDisplayMode(display):NULL;
@@ -339,7 +589,54 @@ static void front_sync_drawable(void){
  int hz=rate>0?(int)lround(rate):(int)screen.maximumFramesPerSecond;
  if(atomic_exchange(&frontDisplayHz,hz)!=hz)fprintf(stderr,"[odyssey-display] window screen %u: %d Hz\n",display,hz);
  if(displayLink&&display)CVDisplayLinkSetCurrentCGDisplay(displayLink,display);
+#endif
  CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1,ts=drawable_scale();CGSize px=CGSizeMake(round(v.bounds.size.width*s*ts),round(v.bounds.size.height*s*ts));
+#if defined(GAME_ACNH)
+ if(px.width<1||px.height<1)return;
+ runtime_aspect_view(px.width,px.height);   /* 自适应窗口分辨率: the camera may take the window's shape (aspect_patch.h) */
+ if(CGSizeEqualToSize(metalLayer.drawableSize,px))return;
+ metalLayer.contentsScale=s;metalLayer.drawableSize=px;fprintf(stderr,"[totk] window drawable %.0fx%.0f (scale %.0f)\n",px.width,px.height,s);
+ settings_window_res_view();   /* 自适应窗口分辨率: the canvas follows (settings_game.h), as the Zelda games' */
+}
+/* The settings panel's 画面比例 (as Tears of the Kingdom's, games/totk/runtime/frontend.m): the window takes the ratio, so the
+   picture (stretched over the window while a ratio is set) keeps its proportions. The chosen height is kept across picks,
+   even when a wide window has to shrink to fit the screen; a manual resize sets a new height. Full screen stays. */
+/* input.c test command "window <w> <h>": the window's content at w x h pixels, as a drag would leave it (the drawable,
+   front_sync_drawable and 自适应窗口分辨率 follow); not in full screen. */
+void runtime_front_resize_px(unsigned w,unsigned h){
+ dispatch_async(dispatch_get_main_queue(), ^{
+  if(!window||(window.styleMask&NSWindowStyleMaskFullScreen)||w<64||h<64)return;
+  CGFloat s=window.backingScaleFactor>0?window.backingScaleFactor:1;NSRect old=window.frame;
+  NSRect f=[window frameRectForContentRect:NSMakeRect(0,0,w/s,h/s)];
+  f.origin=NSMakePoint(NSMinX(old),NSMaxY(old)-f.size.height);
+  [window setFrame:f display:YES];
+  fprintf(stderr,"[acnh] test: window content %ux%u pixels\n",w,h);
+ });
+}
+void runtime_front_resize_aspect(double ratio){
+ if(!isfinite(ratio)||ratio<0.5||ratio>8)return;
+ dispatch_async(dispatch_get_main_queue(), ^{
+  if(!window||(window.styleMask&NSWindowStyleMaskFullScreen))return;
+  NSScreen *screen=window.screen?:NSScreen.mainScreen;if(!screen)return;
+  static NSSize lastSize;static CGFloat preferredHeight;
+  NSRect oldFrame=window.frame;NSSize current=window.contentView.bounds.size;
+  if(preferredHeight<=0||fabs(current.width-lastSize.width)>1||fabs(current.height-lastSize.height)>1)preferredHeight=current.height;
+  NSRect visible=screen.visibleFrame,content=[window contentRectForFrameRect:visible];
+  CGFloat h=fmin(preferredHeight,fmin(content.size.height,content.size.width/ratio));
+  if(h<=0)return;
+  NSRect frame=[window frameRectForContentRect:NSMakeRect(0,0,round(h*ratio),round(h))];
+  frame.origin=NSMakePoint(NSMidX(oldFrame)-frame.size.width/2,NSMidY(oldFrame)-frame.size.height/2);
+  frame.origin.x=fmax(NSMinX(visible),fmin(frame.origin.x,NSMaxX(visible)-frame.size.width));
+  frame.origin.y=fmax(NSMinY(visible),fmin(frame.origin.y,NSMaxY(visible)-frame.size.height));
+  [window setFrame:frame display:YES];
+  lastSize=window.contentView.bounds.size;
+  fprintf(stderr,"[acnh] window for ratio %.4f: content %.0fx%.0f points (screen visible %.0fx%.0f, scale %.0f)\n",ratio,lastSize.width,lastSize.height,visible.size.width,visible.size.height,window.backingScaleFactor);
+  front_sync_drawable();
+ });
+#elif defined(GAME_KIRBY)
+ if(px.width<1||px.height<1||CGSizeEqualToSize(metalLayer.drawableSize,px))return;
+ metalLayer.contentsScale=s;metalLayer.drawableSize=px;fprintf(stderr,"[totk] window drawable %.0fx%.0f (scale %.0f)\n",px.width,px.height,s);
+#else
  CGSize native=front_native_resolution();output_resolution_pixels(front_output_resolution(),native.width,native.height,&px.width,&px.height);
  if(px.width<1||px.height<1||CGSizeEqualToSize(metalLayer.drawableSize,px))return;
  metalLayer.contentsScale=s;metalLayer.drawableSize=px;fprintf(stderr,"[totk] window drawable %.0fx%.0f (scale %.0f)\n",px.width,px.height,s);runtime_aspect_view(px.width,px.height);
@@ -367,37 +664,76 @@ void runtime_front_resize_aspect(double ratio){
   lastSize=window.contentView.bounds.size;
   front_sync_drawable();
  });
+#endif
 }
 @interface TOTKWindowDelegate:NSObject<NSWindowDelegate>
 @end
 @implementation TOTKWindowDelegate
+#if defined(GAME_ACNH)
+-(void)windowDidBecomeKey:(NSNotification *)n{(void)n;front_playtime_tick(NO);atomic_store(&focused,1);runtime_oe_push_message(15);fprintf(stderr,"[totk] window gained focus\n");front_update_awake();}
+-(void)windowDidResignKey:(NSNotification *)n{(void)n;front_playtime_tick(YES);atomic_store(&focused,0);runtime_input_clear();runtime_oe_push_message(15);fprintf(stderr,"[totk] window lost focus\n");front_update_awake();}
+-(void)windowDidMiniaturize:(NSNotification *)n{(void)n;front_update_awake();}
+-(void)windowDidDeminiaturize:(NSNotification *)n{(void)n;front_update_awake();}
+#elif defined(GAME_KIRBY)
+-(void)windowDidBecomeKey:(NSNotification *)n{(void)n;atomic_store(&focused,1);runtime_oe_push_message(15);fprintf(stderr,"[totk] window gained focus\n");front_update_awake();}
+-(void)windowDidResignKey:(NSNotification *)n{(void)n;atomic_store(&focused,0);runtime_input_clear();runtime_oe_push_message(15);fprintf(stderr,"[totk] window lost focus\n");front_update_awake();}
+-(void)windowDidMiniaturize:(NSNotification *)n{(void)n;front_update_awake();}
+-(void)windowDidDeminiaturize:(NSNotification *)n{(void)n;front_update_awake();}
+#else
 -(void)windowDidBecomeKey:(NSNotification *)n{(void)n;front_playtime_tick(NO);atomic_store(&focused,1);if(window.styleMask&NSWindowStyleMaskFullScreen)[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:YES];runtime_oe_push_message(15);front_mouse_update();fprintf(stderr,"[totk] window gained focus\n");front_update_awake();}
 -(void)windowDidResignKey:(NSNotification *)n{(void)n;front_playtime_tick(YES);atomic_store(&focused,0);[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];front_mouse_update();runtime_input_clear();runtime_oe_push_message(15);fprintf(stderr,"[totk] window lost focus\n");front_update_awake();}
+#endif
 /* The process ends with the window. Save writes go straight to the files (runtime/fs_host.c), so a close in the middle of a
    save waits (up to 15 s, the window already gone) until the game has written and committed it (runtime_fs_save_busy). */
+#if defined(GAME_ACNH)
+-(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
+#elif defined(GAME_KIRBY)
+-(void)windowWillClose:(NSNotification *)n{(void)n;
+#else
 -(void)windowWillClose:(NSNotification *)n{(void)n;front_playtime_tick(YES);
  [(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];
+#endif
  window_closing=1;front_update_awake();
+#if defined(GAME_ACNH)
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");runtime_cloud_save_quit();_exit(0);}
+#elif defined(GAME_KIRBY)
+ if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+#else
  if(mouseHeld){mouseHeld=NO;CGAssociateMouseAndMouseCursorPosition(true);[NSCursor unhide];}
  runtime_triggers_release();   /* _exit skips atexit; a save can also keep the game running a while without its window */
  if(!runtime_fs_save_busy()){fprintf(stderr,"[totk] window closed; graceful guest shutdown pending\n");_exit(0);}
+#endif
  fprintf(stderr,"[totk] window closed while the game is saving: quitting when the save is done\n");
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
   uint64_t t0=runtime_now_ns();while(runtime_fs_save_busy()&&runtime_now_ns()-t0<15000000000ull)usleep(20000);
+#if defined(GAME_ACNH)
+  fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);runtime_cloud_save_quit();_exit(0);});
+#else
   fprintf(stderr,"[totk] save %s after %.2f s; quitting\n",runtime_fs_save_busy()?"still in progress (gave up)":"done",(runtime_now_ns()-t0)/1e9);_exit(0);});
+#endif
 }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 -(void)screenParametersChanged:(NSNotification *)n{(void)n;front_sync_drawable();}
 -(void)windowDidChangeScreen:(NSNotification *)n{(void)n;front_sync_drawable();}
+#endif
 -(void)windowDidResize:(NSNotification *)n{(void)n;front_sync_drawable();}
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 -(void)windowDidEnterFullScreen:(NSNotification *)n{(void)n;[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:window.isKeyWindow];}
 -(void)windowDidExitFullScreen:(NSNotification *)n{(void)n;[(TOTKInputView *)window.contentView setCursorAutoHideEnabled:NO];}
+#endif
 /* Whether any part of the window can be seen (TOTK, 2026-10-16 night): macOS stops the display link's callbacks for a
    fully covered window, so presents stop and per-picture measurements of that stretch are void; a test session's log
    says when (the user working in other apps covered the test windows of the frame interpolation tests). */
 static _Atomic int windowVisible=-1;   /* -1 not known yet; read by the present path's stall lines (runtime_front_window_visible) */
 static void note_occlusion(const char *when){int v=(window.occlusionState&NSWindowOcclusionStateVisible)!=0;atomic_store(&windowVisible,v);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+ fprintf(stderr,"[totk] window %s%s (frame %llu)\n",v?"visible":"covered (or on another Space): no presents until it is visible again",when,(unsigned long long)dm_nvn_frame_count());front_update_awake();}
+#else
  fprintf(stderr,"[totk] window %s%s (frame %llu)\n",v?"visible":"covered (or on another Space): no presents until it is visible again",when,(unsigned long long)dm_nvn_frame_count());
  front_update_awake();}
+#endif
 -(void)windowDidChangeOcclusionState:(NSNotification *)n{(void)n;note_occlusion("");}
 -(void)windowDidChangeBackingProperties:(NSNotification *)n{(void)n;front_sync_drawable();}
 @end
@@ -409,16 +745,35 @@ static int awakeHeld;
 static void front_update_awake(void){
  int want=!window_closing&&atomic_load(&windowVisible)==1&&atomic_load(&focused)&&!window.miniaturized;
  if(want==awakeHeld)return;
+#if defined(GAME_ACNH)
+ if(want){if(IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,kIOPMAssertionLevelOn,CFSTR("Animal Crossing is being played"),&awakeAssertion)!=kIOReturnSuccess){fprintf(stderr,"[totk] 【红】display-sleep assertion could not be created\n");return;}}
+#elif defined(GAME_KIRBY)
+ if(want){if(IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,kIOPMAssertionLevelOn,CFSTR("Kirby is being played"),&awakeAssertion)!=kIOReturnSuccess){fprintf(stderr,"[totk] 【红】display-sleep assertion could not be created\n");return;}}
+#else
 #if defined(GAME_ODYSSEY)
  if(want){if(IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,kIOPMAssertionLevelOn,CFSTR("Super Mario Odyssey is being played"),&awakeAssertion)!=kIOReturnSuccess){fprintf(stderr,"[totk] 【红】display-sleep assertion could not be created\n");return;}}
 #else
  if(want){if(IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,kIOPMAssertionLevelOn,CFSTR(GAME_NAME " is being played"),&awakeAssertion)!=kIOReturnSuccess){fprintf(stderr,"[totk] 【红】display-sleep assertion could not be created\n");return;}}
 #endif
+#endif
  else IOPMAssertionRelease(awakeAssertion);
  awakeHeld=want;fprintf(stderr,"[totk] display sleep %s (frame %llu)\n",want?"held off while the game is visible":"allowed again",(unsigned long long)dm_nvn_frame_count());
 }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+/* The pointer hides over the game after 3 s without moving while the window is key (keyboard presses hide it at once,
+   TOTKInputView keyDown); the first mouse move shows it again. Controller input arrives in gamepad.m, hence the poll. */
+static void front_start_cursor_hiding(void){
+ static NSPoint last;static int still;
+ [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t){(void)t;NSPoint p=[NSEvent mouseLocation];
+  if(!NSEqualPoints(p,last)){last=p;still=0;return;}
+  if(++still==3&&window.isKeyWindow&&NSPointInRect(p,window.frame))[NSCursor setHiddenUntilMouseMoves:YES];}];
+}
+#endif
 static TOTKWindowDelegate *windowDelegate;
 int runtime_front_window_visible(void){return atomic_load(&windowVisible);}
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+void runtime_front_request_close(void){dispatch_async(dispatch_get_main_queue(), ^{[window performClose:nil];});}
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 void runtime_front_request_close(void){dispatch_async(dispatch_get_main_queue(), ^{[window performClose:nil];});}
 #else
@@ -447,21 +802,110 @@ void runtime_front_request_close(void){
  dispatch_async(dispatch_get_main_queue(), ^{[window performClose:nil];});
 }
 #endif
+#endif
 /* The data folder is the parent of TOTK_PROFILE_DIR: "Odyssey Data" for the app, whose launcher writes last-run.log there;
    a probe's save copy for agent runs, where there is no log and Show Log is disabled. */
 static NSURL *front_data_folder(void){const char *p=getenv("TOTK_PROFILE_DIR");return p&&*p?[[NSURL fileURLWithPath:@(p)] URLByDeletingLastPathComponent]:nil;}
 static NSURL *front_log_file(void){NSURL *d=front_data_folder();NSURL *f=[d URLByAppendingPathComponent:@"last-run.log"];return f&&[NSFileManager.defaultManager fileExistsAtPath:f.path]?f:nil;}
 @interface TOTKMenuTarget:NSObject<NSMenuItemValidation>
 @end
+#if defined(GAME_KIRBY)
+static void front_overlays_apply(int mode);
+#endif
 @implementation TOTKMenuTarget
 -(void)showLog:(id)s{(void)s;NSURL *f=front_log_file();if(f)[NSWorkspace.sharedWorkspace openURL:f];}
 -(void)openDataFolder:(id)s{(void)s;NSURL *d=front_data_folder();if(d)[NSWorkspace.sharedWorkspace openURL:d];}
+#if defined(GAME_KIRBY)
+-(void)setFrameRate:(NSMenuItem *)s{runtime_kirby_set_fps((int)s.tag);[(TOTKShortcutHelp *)shortcutHelp refresh];}
+-(void)setResolution:(NSMenuItem *)s{runtime_kirby_set_fixed_res((int)s.tag);[(TOTKShortcutHelp *)shortcutHelp refresh];}
+-(void)setOverlays:(NSMenuItem *)s{front_overlays_apply((int)s.tag);}
+-(void)setLanguage:(NSMenuItem *)item {
+ kirby_language_save((int)item.tag);
+ NSAlert *alert = [NSAlert new];
+ alert.messageText = @(TOTK_UI("语言设置已保存，下次启动生效", "Language saved for the next launch"));
+ alert.informativeText = @(TOTK_UI("请先在游戏中保存进度，再正常退出并重新打开 Kirby。",
+                                 "Save your progress in the game, then quit normally and reopen Kirby."));
+ [alert addButtonWithTitle:@(TOTK_UI("好", "OK"))];
+ [alert beginSheetModalForWindow:window completionHandler:nil];
+}
+-(BOOL)validateMenuItem:(NSMenuItem *)item{
+ if(item.action==@selector(setFrameRate:)){item.state=runtime_kirby_fps()==item.tag?NSControlStateValueOn:NSControlStateValueOff;return runtime_kirby_settings_available();}
+ if(item.action==@selector(setResolution:)){item.state=runtime_kirby_fixed_res()==item.tag?NSControlStateValueOn:NSControlStateValueOff;return runtime_kirby_settings_available();}
+ if(item.action==@selector(setOverlays:)){item.state=fps_overlay_hud_mode()==item.tag?NSControlStateValueOn:NSControlStateValueOff;return YES;}
+ if(item.action==@selector(setLanguage:)){item.state=kirby_language_choice()==item.tag?NSControlStateValueOn:NSControlStateValueOff;return YES;}
+ return item.action==@selector(showLog:)?front_log_file()!=nil:front_data_folder()!=nil;}
+#else
 -(BOOL)validateMenuItem:(NSMenuItem *)item{return item.action==@selector(showLog:)?front_log_file()!=nil:front_data_folder()!=nil;}
+#endif
 @end
 static TOTKMenuTarget *menuTarget;
 static NSMenuItem *menu_item(NSMenu *menu,const char *title,SEL action,NSString *key,NSEventModifierFlags mods,id target){
  NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:@(title) action:action keyEquivalent:key];item.keyEquivalentModifierMask=mods;item.target=target;[menu addItem:item];return item;
+#if defined(GAME_KIRBY)
 }
+/* The live FPS in the menu bar (as TOTK): a menu after the app's own, titled with the rate of new pictures ("34 FPS"),
+   refreshed twice a second. Independent of key 1. TOTK_MENUBAR_FPS=0 leaves the menu bar alone. */
+static NSMenu *fpsMenu;static NSMenuItem *fpsMenuItem;static NSTimer *fpsTimer;
+static void front_menubar_fps_add(NSMenu *bar){
+ const char *e=getenv("TOTK_MENUBAR_FPS");if(e&&!strcmp(e,"0"))return;
+ fpsMenu=[[NSMenu alloc] initWithTitle:@"FPS --"];
+ NSMenuItem *about=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("实时帧率：每秒新画面数","Live frame rate: new pictures per second")) action:nil keyEquivalent:@""];
+ about.enabled=NO;[fpsMenu addItem:about];fpsMenu.autoenablesItems=NO;
+ fpsMenuItem=[[NSMenuItem alloc] initWithTitle:@"FPS --" action:nil keyEquivalent:@""];fpsMenuItem.submenu=fpsMenu;[bar addItem:fpsMenuItem];
+}
+static void front_menubar_fps(void){
+ if(!fpsMenu||fpsTimer)return;
+ fpsTimer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;int fps=fps_overlay_value();
+  NSString *title=fps<0?@"FPS --":[NSString stringWithFormat:@"%d FPS",fps];if(![fpsMenu.title isEqualToString:title]){fpsMenu.title=title;fpsMenuItem.title=title;}}];
+#endif
+}
+#if defined(GAME_ACNH)
+/* Save sync (runtime/cloud_save.m): the folder the saves are copied to, e.g. an iCloud Drive folder shared with the
+   iPhone / iPad or another Apple ID. Stored in RUNTIME_SAVE_SYNC_DEFAULTS (TOTK_CLOUD_SAVE_FOLDER, read by runtime/cloud_save.m)
+   and used from the next start: the running game already chose its save. A sheet, so the game keeps drawing. */
+static NSUserDefaults *syncDefaults(void){static NSUserDefaults *d;static dispatch_once_t once;dispatch_once(&once,^{d=[[NSUserDefaults alloc] initWithSuiteName:@RUNTIME_SAVE_SYNC_DEFAULTS];});return d;}
+@interface TOTKCloudMenu:NSObject @property(nonatomic,strong) NSMenuItem *status; @end
+@implementation TOTKCloudMenu
+-(void)refresh{NSString *f=[syncDefaults() stringForKey:@"TOTK_CLOUD_SAVE_FOLDER"];
+ self.status.title=f.length?[NSString stringWithFormat:@(TOTK_UI("同步文件夹：%@","Sync folder: %@")),[f stringByAbbreviatingWithTildeInPath]]:@(TOTK_UI("未选择同步文件夹","No sync folder chosen"));}
+-(void)note:(NSString *)text{NSAlert *a=[NSAlert new];a.messageText=text;a.informativeText=@(TOTK_UI("下次启动游戏时生效。","Takes effect the next time the game starts."));[a beginSheetModalForWindow:window completionHandler:nil];}
+-(void)choose:(id)sender{(void)sender;
+ NSOpenPanel *p=[NSOpenPanel openPanel];p.canChooseFiles=NO;p.canChooseDirectories=YES;p.canCreateDirectories=YES;p.allowsMultipleSelection=NO;
+ p.message=@(TOTK_UI("选择每台设备都能看到的文件夹（例如 iCloud 云盘里共享的文件夹）。存档仍保存在本机，只把副本放进这里。","Choose a folder every device can see (e.g. a shared folder in iCloud Drive). Saves stay on this Mac; only a copy goes here."));
+ p.prompt=@(TOTK_UI("选择","Choose"));
+ NSString *cur=[syncDefaults() stringForKey:@"TOTK_CLOUD_SAVE_FOLDER"];
+ NSString *drive=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Mobile Documents/com~apple~CloudDocs"];
+ p.directoryURL=[NSURL fileURLWithPath:cur.length?cur:drive isDirectory:YES];
+ [p beginSheetModalForWindow:window completionHandler:^(NSModalResponse r){
+  if(r!=NSModalResponseOK||!p.URL)return;
+  [syncDefaults() setObject:p.URL.path forKey:@"TOTK_CLOUD_SAVE_FOLDER"];[self refresh];
+  dispatch_async(dispatch_get_main_queue(),^{[self note:[NSString stringWithFormat:@(TOTK_UI("存档会同步到 %@","Saves will sync through %@")),[p.URL.path stringByAbbreviatingWithTildeInPath]]];});
+ }];}
+-(void)stop:(id)sender{(void)sender;[syncDefaults() removeObjectForKey:@"TOTK_CLOUD_SAVE_FOLDER"];[syncDefaults() setBool:YES forKey:@"TOTK_CLOUD_SAVE_ASKED"];[self refresh];   // 
+ [self note:@(TOTK_UI("不再使用同步文件夹","The sync folder is no longer used"))];}
+-(BOOL)validateMenuItem:(NSMenuItem *)item{return item.action!=@selector(stop:)||[syncDefaults() stringForKey:@"TOTK_CLOUD_SAVE_FOLDER"].length>0;}
+@end
+static TOTKCloudMenu *cloudMenu;
+static void front_menu_cloud_add(NSMenu *appMenu){   // from front_install_menu
+ cloudMenu=[TOTKCloudMenu new];
+ NSMenu *sub=[[NSMenu alloc] initWithTitle:@(TOTK_UI("存档同步","Save Sync"))];
+ cloudMenu.status=[[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];cloudMenu.status.enabled=NO;[sub addItem:cloudMenu.status];
+ NSMenuItem *choose=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("选择同步文件夹…","Choose Sync Folder…")) action:@selector(choose:) keyEquivalent:@""];choose.target=cloudMenu;[sub addItem:choose];
+ NSMenuItem *stop=[[NSMenuItem alloc] initWithTitle:@(TOTK_UI("停止同步","Stop Syncing")) action:@selector(stop:) keyEquivalent:@""];stop.target=cloudMenu;[sub addItem:stop];
+ NSMenuItem *item=[[NSMenuItem alloc] initWithTitle:sub.title action:nil keyEquivalent:@""];item.submenu=sub;[appMenu addItem:item];
+ [appMenu addItem:[NSMenuItem separatorItem]];[cloudMenu refresh];
+}
+/* A notice from the game's services (runtime/cloud_save.m: the folder's newer save did not load), as a sheet on the
+   game window; the game keeps running behind it. */
+void runtime_front_notice(const char *title,const char *detail){
+ NSString *t=@(title?title:""),*d=@(detail?detail:"");
+ dispatch_async(dispatch_get_main_queue(),^{
+  NSAlert *a=[NSAlert new];a.messageText=t;a.informativeText=d;[a addButtonWithTitle:@(TOTK_UI("好","OK"))];
+  if(window&&window.visible)[a beginSheetModalForWindow:window completionHandler:nil];else [a runModal];
+ });
+}
+
+#endif
 /* Use the window-close path, not terminate:, so Command-Q also waits for active saves. */
 static void front_install_menu(void){
  NSMenu *menu=[NSMenu new],*appMenu=[NSMenu new],*windowMenu=[[NSMenu alloc] initWithTitle:@(TOTK_UI("窗口","Window"))];
@@ -470,26 +914,73 @@ static void front_install_menu(void){
  menu_item(appMenu,TOTK_UI("显示日志","Show Log"),@selector(showLog:),@"",0,menuTarget);
  menu_item(appMenu,TOTK_UI("打开数据文件夹","Open Data Folder"),@selector(openDataFolder:),@"",0,menuTarget);
  [appMenu addItem:NSMenuItem.separatorItem];
+#if defined(GAME_ACNH)
+ front_menu_cloud_add(appMenu);
+ menu_item(appMenu,TOTK_UI("隐藏 Animal Crossing","Hide Animal Crossing"),@selector(hide:),@"h",NSEventModifierFlagCommand,NSApp);
+#elif defined(GAME_KIRBY)
+ menu_item(appMenu,TOTK_UI("隐藏 Kirby","Hide Kirby"),@selector(hide:),@"h",NSEventModifierFlagCommand,NSApp);
+#else
 #if defined(GAME_ODYSSEY)
  menu_item(appMenu,TOTK_UI("隐藏 Super Mario Odyssey","Hide Super Mario Odyssey"),@selector(hide:),@"h",NSEventModifierFlagCommand,NSApp);
 #else
  menu_item(appMenu,TOTK_UI("隐藏 " GAME_NAME,"Hide " GAME_NAME),@selector(hide:),@"h",NSEventModifierFlagCommand,NSApp);
 #endif
+#endif
  [appMenu addItem:NSMenuItem.separatorItem];
+#if defined(GAME_ACNH)
+ menu_item(appMenu,TOTK_UI("退出 Animal Crossing","Quit Animal Crossing"),@selector(performClose:),@"q",NSEventModifierFlagCommand,window);
+#elif defined(GAME_KIRBY)
+ menu_item(appMenu,TOTK_UI("退出 Kirby","Quit Kirby"),@selector(performClose:),@"q",NSEventModifierFlagCommand,window);
+/* Settings (as TOTK's keys, with checkmarks): frame rate, resolution, overlays. */
+ NSMenu *settings=[[NSMenu alloc] initWithTitle:@(TOTK_UI("设置","Settings"))];
+ NSMenuItem *settingsItem=[NSMenuItem new];settingsItem.submenu=settings;[menu addItem:settingsItem];
+ menu_item(settings,TOTK_UI("帧率：60 FPS","Frame Rate: 60 FPS"),@selector(setFrameRate:),@"",0,menuTarget).tag=60;
+ menu_item(settings,TOTK_UI("帧率：30 FPS","Frame Rate: 30 FPS"),@selector(setFrameRate:),@"",0,menuTarget).tag=30;
+ [settings addItem:NSMenuItem.separatorItem];
+ menu_item(settings,TOTK_UI("分辨率：动态（游戏默认）","Resolution: Dynamic (game default)"),@selector(setResolution:),@"",0,menuTarget).tag=0;
+ menu_item(settings,TOTK_UI("分辨率：固定 1920×1080","Resolution: Fixed 1920×1080"),@selector(setResolution:),@"",0,menuTarget).tag=1;
+ [settings addItem:NSMenuItem.separatorItem];
+ menu_item(settings,TOTK_UI("提示：全部","Overlays: All"),@selector(setOverlays:),@"",0,menuTarget).tag=1;
+ menu_item(settings,TOTK_UI("提示：只显示 FPS","Overlays: FPS Only"),@selector(setOverlays:),@"",0,menuTarget).tag=2;
+ menu_item(settings,TOTK_UI("提示：隐藏","Overlays: Off"),@selector(setOverlays:),@"",0,menuTarget).tag=0;
+ [settings addItem:NSMenuItem.separatorItem];
+ NSMenu *languageMenu=[[NSMenu alloc] initWithTitle:@"Language / 语言"];
+ NSMenuItem *languageItem=[[NSMenuItem alloc] initWithTitle:@"Language / 语言" action:nil keyEquivalent:@""];languageItem.submenu=languageMenu;[settings addItem:languageItem];
+ menu_item(languageMenu,"跟随系统 / Follow System",@selector(setLanguage:),@"",0,menuTarget).tag=0;
+ menu_item(languageMenu,"简体中文",@selector(setLanguage:),@"",0,menuTarget).tag=1;
+ menu_item(languageMenu,"English",@selector(setLanguage:),@"",0,menuTarget).tag=2;
+ [settings addItem:NSMenuItem.separatorItem];
+#else
 #if defined(GAME_ODYSSEY)
  menu_item(appMenu,TOTK_UI("退出 Super Mario Odyssey","Quit Super Mario Odyssey"),@selector(performClose:),@"q",NSEventModifierFlagCommand,window);
 #else
  menu_item(appMenu,TOTK_UI("退出 " GAME_NAME,"Quit " GAME_NAME),@selector(performClose:),@"q",NSEventModifierFlagCommand,window);
 #endif
+#endif
  NSMenuItem *windowItem=[NSMenuItem new];windowItem.submenu=windowMenu;[menu addItem:windowItem];
+#if defined(GAME_KIRBY)
+ front_menubar_fps_add(menu);
+#endif
  menu_item(windowMenu,TOTK_UI("最小化","Minimize"),@selector(performMiniaturize:),@"m",NSEventModifierFlagCommand,window);
  menu_item(windowMenu,TOTK_UI("进入 / 退出全屏","Toggle Full Screen"),@selector(toggleFullScreen:),@"f",NSEventModifierFlagCommand|NSEventModifierFlagControl,window);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+ NSApp.mainMenu=menu;NSApp.windowsMenu=windowMenu;
+#else
  front_menubar_fps_add(menu);NSApp.mainMenu=menu;NSApp.windowsMenu=windowMenu;front_menubar_fps();
+#endif
 }
 static void *guest_main(void *callback){@autoreleasepool{((void(*)(void))callback)();}return NULL;}
 void runtime_front_run(void(*callback)(void)){
  @autoreleasepool{
   bootStartNS=runtime_now_ns();
+#if defined(GAME_ACNH)
+  [NSApplication sharedApplication];
+  /* TOTK_WINDOW_FLOAT=1 (test scripts only, as Tears of the Kingdom's games/totk/runtime/frontend.m): an accessory app, the only
+     kind whose window macOS shows over another app's full screen Space. */
+  {const char *e=getenv("TOTK_WINDOW_FLOAT");[NSApp setActivationPolicy:e&&!strcmp(e,"1")?NSApplicationActivationPolicyAccessory:NSApplicationActivationPolicyRegular];}
+#elif defined(GAME_KIRBY)
+  [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+#else
   {const char *commit=getenv("TOTK_SOURCE_COMMIT");fprintf(stderr,"[totk] built from commit %s\n",commit&&*commit?commit:"(not recorded)");}
 #if defined(GAME_MK8DX)
   [NSApplication sharedApplication];
@@ -502,25 +993,49 @@ void runtime_front_run(void(*callback)(void)){
   [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 #endif
   runtime_mouse_set_hook(front_mouse_update);
+#endif
   runtime_gamepad_start();
+#if defined(GAME_ACNH)
+  /* Default window: the docked output size, 1920x1080 in the screen's own pixels (960x540 points on a 2x Retina screen),
+     so the window shows the game picture pixel for pixel instead of stretching 1080p over a larger drawable (reported on
+     3.0.3, 2026-11-17: a 2940x1648 drawable for the 1920x1080 picture). Scaled down, 16:9 kept, when the screen's visible
+     area is smaller. Resizing or full screen still scales the picture (MetalFX in the settings panel sharpens that). */
+#else
   /* Default window: the docked output size, 1920x1080, scaled down (16:9 kept) when the screen's visible area is smaller. */
+#endif
   /* TOTK_WINDOW_SIZE=<w>x<h> (test scripts only, e.g. the 2K output test; the desktop launcher never sets it): another starting size. */
   /* BY3_DISPLAY=<n> (the launcher's monitor choice): NSScreen.screens[n] holds the window, and full screen opens there. */
   NSScreen *screen=NSScreen.mainScreen;
   {const char *d=getenv("BY3_DISPLAY");NSArray<NSScreen *> *all=NSScreen.screens;if(d&&*d){unsigned long i=strtoul(d,NULL,10);if(i<all.count)screen=all[i];}}
+#if defined(GAME_ACNH)
+  NSRect vis=screen?screen.visibleFrame:NSMakeRect(0,0,1920,1080+28);CGFloat backing=screen&&screen.backingScaleFactor>0?screen.backingScaleFactor:1,ww=1920/backing,wh=1080/backing;
+#else
   NSRect vis=screen?screen.visibleFrame:NSMakeRect(0,0,1920,1080+28);CGFloat ww=1920,wh=1080;
+#endif
   {const char *e=getenv("TOTK_WINDOW_SIZE");int w=0,h=0;if(e&&sscanf(e,"%dx%d",&w,&h)==2&&w>=320&&h>=180&&w<=8192&&h<=8192){ww=w;wh=h;}}
   CGFloat k=fmin(1,fmin(vis.size.width/ww,(vis.size.height-28)/wh));ww=floor(ww*k);wh=floor(wh*k);
   window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,ww,wh) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
   window.releasedWhenClosed=NO;   /* a close that waits for a save (windowWillClose) must not free the window the static pointer still holds */
+#if defined(GAME_ACNH)
+  /* TOTK_WINDOW_FLOAT=1: the window floats above the user's other windows, so their work does not cover it (macOS stops the
+     display link of a covered window and the game's presents stop with it: a test's frames would say nothing). */
+  {const char *e=getenv("TOTK_WINDOW_FLOAT");if(e&&!strcmp(e,"1")){window.level=NSFloatingWindowLevel;window.collectionBehavior|=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;}}
+#elif defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX)
   /* TOTK_WINDOW_FLOAT=1 (test scripts only, as in Tears of the Kingdom's front end): the window floats above the user's other
      windows and on every Space, in the screen's top-right corner. A covered window gets no presents, so a test's frames on
      screen say nothing: both race runs of 9 December (second-start-2, third-start-1) were covered from start to end. */
   {const char *e=getenv("TOTK_WINDOW_FLOAT");if(e&&!strcmp(e,"1")){window.level=NSFloatingWindowLevel;window.collectionBehavior|=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;}}   /* also over another app in full screen */
 #endif
+#endif
   /* An agent's test game (TOTK_SLOT_OWNER other than user) says so in its title: it plays a save copy and its script closes it. */
   const char *owner=getenv("TOTK_SLOT_OWNER"),*purpose=getenv("TOTK_SLOT_PURPOSE");
+#if defined(GAME_ACNH)
+  window.title=owner&&*owner&&strcmp(owner,"user")?[NSString stringWithFormat:@(TOTK_UI("测试局（%s）Ver. %s：%s — 存档副本，进度不会存进你的存档，脚本会自己关闭","Test session (%s) Ver. %s: %s — save copy, progress is not saved to your save, the script closes it")),owner,TOTK_GAME_VERSION,purpose&&*purpose?purpose:TOTK_UI("代理测试","agent test")]:[NSString stringWithFormat:@"Animal Crossing: New Horizons — Ver. %s",TOTK_GAME_VERSION];
+#elif defined(GAME_KIRBY)
+  window.title=owner&&*owner&&strcmp(owner,"user")?[NSString stringWithFormat:@(TOTK_UI("测试局（%s）Ver. %s：%s — 存档副本，进度不会存进你的存档，脚本会自己关闭","Test session (%s) Ver. %s: %s — save copy, progress is not saved to your save, the script closes it")),owner,TOTK_GAME_VERSION,purpose&&*purpose?purpose:TOTK_UI("代理测试","agent test")]:[NSString stringWithFormat:@"Kirby and the Forgotten Land — Ver. %s",TOTK_GAME_VERSION];
+#else
   /* the update the app was built from (the app launcher sets it; 1.3.0 and 1.4.1 share their executables) */
   const char *version=getenv("ODYSSEY_GAME_VERSION");if(!version||!*version)version=TOTK_GAME_VERSION;
 #if defined(GAME_ODYSSEY)
@@ -528,7 +1043,15 @@ void runtime_front_run(void(*callback)(void)){
 #else
   window.title=owner&&*owner&&strcmp(owner,"user")?[NSString stringWithFormat:@(TOTK_UI("测试局（%s）Ver. %s：%s — 存档副本，进度不会存进你的存档，脚本会自己关闭","Test session (%s) Ver. %s: %s — save copy, progress is not saved to your save, the script closes it")),owner,version,purpose&&*purpose?purpose:TOTK_UI("代理测试","agent test")]:[NSString stringWithFormat:@GAME_NAME " Mac — Ver. %s",version];
 #endif
+#endif
   windowDelegate=[TOTKWindowDelegate new];window.delegate=windowDelegate;
+#if defined(GAME_ACNH)
+  front_install_menu();front_start_cursor_hiding();
+  if(window.level!=NSFloatingWindowLevel)window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary;   /* a floating test window is an auxiliary one */
+#elif defined(GAME_KIRBY)
+  front_install_menu();front_start_cursor_hiding();
+  window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary;
+#else
   [NSNotificationCenter.defaultCenter addObserver:windowDelegate selector:@selector(screenParametersChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
   front_install_menu();
 #if defined(GAME_MK8DX)
@@ -536,15 +1059,26 @@ void runtime_front_run(void(*callback)(void)){
 #else
   window.collectionBehavior|=NSWindowCollectionBehaviorFullScreenPrimary;
 #endif
+#endif
   window.contentView=[[TOTKInputView alloc] initWithFrame:NSMakeRect(0,0,ww,wh)];
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+  metalLayer=[CAMetalLayer layer];metalLayer.device=MTLCreateSystemDefaultDevice();metalLayer.pixelFormat=MTLPixelFormatBGRA8Unorm;metalLayer.drawableSize=CGSizeMake(ww,wh);
+#else
   metalLayer=[CAMetalLayer layer];metalLayer.device=MTLCreateSystemDefaultDevice();metalLayer.pixelFormat=MTLPixelFormatBGRA8Unorm;metalLayer.drawableSize=CGSizeMake(ww,wh);runtime_aspect_view(ww,wh);
+#endif
   metalLayer.framebufferOnly=NO;window.contentView.wantsLayer=YES;window.contentView.layer=metalLayer;
   bootOverlay=[[NSView alloc] initWithFrame:window.contentView.bounds];bootOverlay.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
   bootOverlay.wantsLayer=YES;bootOverlay.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.035 green:0.075 blue:0.09 alpha:1].CGColor;
+#if defined(GAME_ACNH)
+  bootStage=[NSTextField labelWithString:@(TOTK_UI("正在启动 Animal Crossing: New Horizons","Starting Animal Crossing: New Horizons"))];
+#elif defined(GAME_KIRBY)
+  bootStage=[NSTextField labelWithString:@(TOTK_UI("正在启动 Kirby and the Forgotten Land","Starting Kirby and the Forgotten Land"))];
+#else
 #if defined(GAME_ODYSSEY)
   bootStage=[NSTextField labelWithString:@(TOTK_UI("正在启动 Super Mario Odyssey","Starting Super Mario Odyssey"))];
 #else
   bootStage=[NSTextField labelWithString:@(TOTK_UI("正在启动 " GAME_NAME,"Starting " GAME_NAME))];
+#endif
 #endif
   bootStage.font=[NSFont systemFontOfSize:25 weight:NSFontWeightSemibold];bootStage.textColor=NSColor.whiteColor;
   bootStage.alignment=NSTextAlignmentCenter;bootStage.frame=NSMakeRect(0,wh/2+20,ww,40);bootStage.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin|NSViewMaxYMargin;
@@ -555,6 +1089,35 @@ void runtime_front_run(void(*callback)(void)){
   bootProgress.minValue=0;bootProgress.maxValue=100;bootProgress.indeterminate=YES;bootProgress.autoresizingMask=NSViewMinXMargin|NSViewMaxXMargin|NSViewMinYMargin|NSViewMaxYMargin;
   [bootOverlay addSubview:bootStage];[bootOverlay addSubview:bootDetail];[bootOverlay addSubview:bootProgress];
   [window.contentView addSubview:bootOverlay];[bootProgress startAnimation:nil];
+#if defined(GAME_ACNH)
+  settings_restore_start();
+  settings_controller_start();
+  runtime_capture_set_hook(screenshot_request);   /* the controller's capture button, P, a held button: a picture of the game (screenshot.h) */
+  front_playtime_start();
+  /* The FPS, shader and load lines: in the corner box (compact HUD), or with TOTK_HUD=corners drawn into the game picture's
+     corners by the present encoder (gfx/nvn/fps_overlay.c). The box sits under the opaque boot overlay until it is hidden. */
+  TOTKHudBox *box=[[TOTKHudBox alloc] initWithFrame:NSZeroRect];box.autoresizingMask=NSViewMinXMargin|NSViewMinYMargin;
+  [window.contentView addSubview:box positioned:NSWindowBelow relativeTo:bootOverlay];hudBox=box;
+  /* The settings panel's FPS graph switch, kept in fps-graph.txt next to controls.txt ("on" / "off", default off). */
+  {char word[16];if(runtime_setting_word("fps-graph.txt",word,sizeof word))fpsGraphEnabled=!strncmp(word,"on",2);}
+  TOTKFpsGraph *graph=[[TOTKFpsGraph alloc] initWithFrame:NSZeroRect];[box addSubview:graph];fpsGraphBox=graph;[graph setEnabled:fpsGraphEnabled];[box refresh];
+  [window makeFirstResponder:window.contentView];
+  {NSRect f=window.frame;f.origin.x=NSMidX(vis)-f.size.width/2;f.origin.y=NSMidY(vis)-f.size.height/2;[window setFrame:f display:NO];}   /* centred on the chosen screen */
+  front_sync_drawable();
+#elif defined(GAME_KIRBY)
+  shortcutHelp=[[TOTKShortcutHelp alloc] initWithFrame:NSZeroRect];shortcutHelp.autoresizingMask=hud_compact()?NSViewMinXMargin|NSViewMinYMargin:NSViewMinXMargin|NSViewMaxXMargin|NSViewMinYMargin|NSViewMaxYMargin;
+  /* Keep discovery/warm-up visible; the help appears after the opaque boot
+     overlay is hidden. Key 1 still controls its requested visibility. */
+  [window.contentView addSubview:shortcutHelp positioned:NSWindowBelow relativeTo:bootOverlay];
+  [(TOTKShortcutHelp *)shortcutHelp position];
+  {NSUserDefaults *d=NSUserDefaults.standardUserDefaults;int m=[d objectForKey:@"KirbyOverlays"]?(int)[d integerForKey:@"KirbyOverlays"]:1;
+   if(m<0||m>2)m=1;fps_overlay_set_hud_mode(m);shortcutHelp.hidden=m==0||(m==2&&!hud_compact());}
+  front_menubar_fps();
+  /* The FPS, shader and load lines: in the corner panel above (compact HUD), or with TOTK_HUD=corners drawn into the game picture's corners by the present encoder (gfx/nvn/fps_overlay.c). */
+  [window makeFirstResponder:window.contentView];
+  {NSRect f=window.frame;f.origin.x=NSMidX(vis)-f.size.width/2;f.origin.y=NSMidY(vis)-f.size.height/2;[window setFrame:f display:NO];}   /* centred on the chosen screen */
+  front_sync_drawable();
+#else
   front_menubar_fps();
   settings_restore_start();
   settings_controller_start();
@@ -574,7 +1137,21 @@ void runtime_front_run(void(*callback)(void)){
 #else
   [window makeFirstResponder:window.contentView];[window center];front_sync_drawable();
 #endif
+#endif
   if(assume_focus()){[window orderFrontRegardless];}else{[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}   /* in front of other apps' windows, keyboard left alone */
+#if defined(GAME_ACNH)
+  mng_active_start(@"acnh", mng_active_version());
+  /* BY3_FULLSCREEN=1 (the launcher's "Full screen"): macOS full screen from the start; the green button or ⌃⌘F leaves it. */
+  {const char *fs=getenv("BY3_FULLSCREEN");if(fs&&!strcmp(fs,"1"))dispatch_async(dispatch_get_main_queue(),^{if(!(window.styleMask&NSWindowStyleMaskFullScreen))[window toggleFullScreen:nil];});}
+  totk_board_start();   /* the leaderboard's rounds (board_upload.h): nothing is sent unless the player turned 我要上榜 on */
+#if defined(TOTK_SCREENSHOT_WINDOW)
+  totk_screenshot_shared=totk_shot_queue;totk_shot_start();   /* 截图分享 (shot_upload.h): off unless the player turned it on */
+#endif
+#elif defined(GAME_KIRBY)
+  mng_active_start(@"kirby", mng_active_version());
+  /* BY3_FULLSCREEN=1 (the launcher's "Full screen"): macOS full screen from the start; the green button or ⌃⌘F leaves it. */
+  {const char *fs=getenv("BY3_FULLSCREEN");if(fs&&!strcmp(fs,"1"))dispatch_async(dispatch_get_main_queue(),^{if(!(window.styleMask&NSWindowStyleMaskFullScreen))[window toggleFullScreen:nil];});}
+#else
 #if defined(GAME_ODYSSEY)
   mng_active_start(@"odyssey", mng_active_version());
 #elif defined(GAME_MK8DX)
@@ -593,16 +1170,68 @@ void runtime_front_run(void(*callback)(void)){
   totk_screenshot_shared=totk_shot_queue;totk_shot_start();   /* 截图分享 (shot_upload.h): off unless the player turned it on */
 #endif
   [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){(void)n;front_sync_drawable();}];
+#endif
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(),^{note_occlusion(" 3 s after opening");});
   atomic_store(&focused,1);
   if(CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)||CVDisplayLinkSetOutputCallback(displayLink,vsync_callback,NULL)||CVDisplayLinkStart(displayLink))runtime_fail("native display link initialization");
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
   front_sync_drawable();   /* the link exists now: point it at the window's screen (the call above came before it) */
+#endif
   pthread_t guest;pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8*1024*1024);int err=pthread_create(&guest,&attr,guest_main,(void *)callback);pthread_attr_destroy(&attr);if(err)runtime_fail("native game thread creation");
   [NSApp run];runtime_fail("native event loop returned unexpectedly");
  }
 }
+#if defined(GAME_ACNH)
+/* AppKit text entry, including controller navigation; independent of the renderer. The shared keyboard (as the Zelda
+   games): a full-window card with its own keys, the Mac keyboard still first responder for typing, selection, paste and
+   IMEs; the caller's guest thread waits on a semaphore, and the game's keys are cleared while it is up. */
+#include "text_keyboard.h"
+#elif defined(GAME_KIRBY)
+/* Text entry for the game (nn::swkbd::ShowKeyboard, runtime/swkbd_host.c; on the Switch a keyboard applet takes the screen).
+   User, 2026-10-17: no on-screen keyboard, just the Mac keyboard. A bar at the bottom of the game window shows the game's
+   prompt and one text field (input methods work); Return confirms, Escape cancels. Characters the game disallows and text
+   beyond its length limit are removed as they are typed (the caller checks again). The calling guest thread waits on a
+   semaphore; the game's keys are cleared while the bar has the keyboard. */
+@interface TOTKTextBar:NSView<NSTextFieldDelegate>
+@property(strong) NSTextField *field;
+@property int maxUnits,minUnits,digitsOnly;
+@property uint32_t disabled;
+@property(copy) void(^done)(NSString *text);   /* nil: cancelled */
+-(void)refilter;
+@end
+@implementation TOTKTextBar
+-(BOOL)allowed:(unichar)c{
+ BOOL digit=c>='0'&&c<='9';uint32_t d=self.disabled;
+ if(self.digitsOnly&&!digit)return NO;
+ if(c<0x20||c==0x7f)return NO;
+ if((d&1u<<1&&c==' ')||(d&1u<<2&&c=='@')||(d&1u<<3&&c=='%')||(d&1u<<4&&c=='/')||(d&1u<<5&&c=='\\')||(d&1u<<6&&digit))return NO;
+ return YES;
+}
+-(void)controlTextDidChange:(NSNotification *)n{(void)n;[self refilter];}
+-(void)refilter{
+ NSText *ed=self.field.currentEditor;if([ed isKindOfClass:NSTextView.class]&&((NSTextView *)ed).hasMarkedText)return;   /* still composing */
+ NSString *s=self.field.stringValue;NSMutableString *t=[NSMutableString string];
+ [s enumerateSubstringsInRange:NSMakeRange(0,s.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *sub,NSRange r,NSRange er,BOOL *stop){
+  (void)r;(void)er;
+  if(sub.length==1&&![self allowed:[sub characterAtIndex:0]])return;
+  if(self.maxUnits>0&&t.length+sub.length>(NSUInteger)self.maxUnits){*stop=YES;return;}
+  [t appendString:sub];}];
+ if(![t isEqualToString:s]){self.field.stringValue=t;NSBeep();}
+}
+-(void)finish:(NSString *)text{void(^d)(NSString *)=self.done;self.done=nil;if(d)d(text);}
+-(BOOL)control:(NSControl *)c textView:(NSTextView *)tv doCommandBySelector:(SEL)sel{
+ (void)c;(void)tv;
+ if(sel==@selector(insertNewline:)){[self refilter];NSString *s=self.field.stringValue;
+  if((NSInteger)s.length<self.minUnits||!s.length){NSBeep();return YES;}[self finish:s];return YES;}
+ if(sel==@selector(cancelOperation:)){[self finish:nil];return YES;}
+ return NO;
+}
+@end
+#else
 /* AppKit text entry, including controller navigation; independent of the renderer. */
 #include "text_keyboard.h"
+#endif
 static __weak TOTKTextBar *openBar;   /* main thread only */
 void runtime_front_text_test(const char *op,const char *text){
  NSString *o=[NSString stringWithUTF8String:op],*t=[NSString stringWithUTF8String:text?text:""]?:@"";
@@ -624,23 +1253,50 @@ int runtime_front_text_input(const RuntimeTextRequest *req,char *out,size_t out_
  int maxU=req->max_units,minU=req->min_units,digits=req->digits_only,secure=req->secure;uint32_t dis=req->disabled;
  __block NSString *result=nil;dispatch_semaphore_t sem=dispatch_semaphore_create(0);
  dispatch_async(dispatch_get_main_queue(), ^{
+#if defined(GAME_KIRBY)
+  NSView *cv=window.contentView;CGFloat w=fmin(720,cv.bounds.size.width-40),h=104;
+  TOTKTextBar *bar=[[TOTKTextBar alloc] initWithFrame:NSMakeRect(floor((cv.bounds.size.width-w)/2),48,w,h)];
+  bar.autoresizingMask=NSViewMinXMargin|NSViewMaxXMargin|NSViewMaxYMargin;bar.wantsLayer=YES;bar.layer.cornerRadius=12;
+  bar.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.035 green:0.075 blue:0.09 alpha:0.92].CGColor;
+#else
   if(openBar){dispatch_semaphore_signal(sem);return;}   /* do not strand an earlier guest request */
   if(settingsOpen)settings_show(0);
   NSView *cv=window.contentView;
   TOTKTextBar *bar=[[TOTKTextBar alloc] initWithFrame:cv.bounds];
+#endif
   bar.maxUnits=maxU;bar.minUnits=minU;bar.digitsOnly=digits;bar.disabled=dis;
+#if defined(GAME_KIRBY)
+  NSTextField *label=[NSTextField labelWithString:prompt];label.font=[NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+  label.textColor=NSColor.whiteColor;label.frame=NSMakeRect(18,h-36,w-36,22);label.lineBreakMode=NSLineBreakByTruncatingTail;
+  NSString *limit=maxU>0?[NSString stringWithFormat:@(TOTK_UI("最多 %d 个字 · ","Up to %d characters · ")),maxU]:@"";
+  NSTextField *hint=[NSTextField labelWithString:[NSString stringWithFormat:@(TOTK_UI("%@用键盘输入，回车确定，Esc 取消","%@Type with the keyboard, Return to confirm, Esc to cancel")),limit]];
+  hint.font=[NSFont systemFontOfSize:12];hint.textColor=[NSColor colorWithCalibratedWhite:0.72 alpha:1];hint.alignment=NSTextAlignmentRight;
+  hint.frame=NSMakeRect(18,h-36,w-36,20);hint.autoresizingMask=NSViewWidthSizable;
+  NSTextField *field=secure?[[NSSecureTextField alloc] initWithFrame:NSMakeRect(18,16,w-36,34)]:[[NSTextField alloc] initWithFrame:NSMakeRect(18,16,w-36,34)];
+  field.font=[NSFont systemFontOfSize:20];field.stringValue=initial;field.delegate=bar;field.bezelStyle=NSTextFieldRoundedBezel;bar.field=field;
+#else
   [bar buildWithPrompt:prompt initial:initial secure:secure];
+#endif
   __weak TOTKTextBar *weakBar=bar;
+#if defined(GAME_KIRBY)
+  bar.done=^(NSString *text){result=[text copy];[weakBar removeFromSuperview];[window makeFirstResponder:window.contentView];dispatch_semaphore_signal(sem);};
+  [bar addSubview:label];[bar addSubview:hint];[bar addSubview:field];[cv addSubview:bar];openBar=bar;
+#else
   bar.done=^(NSString *text){result=[text copy];[weakBar removeFromSuperview];openBar=nil;
    runtime_gamepad_text_capture(0);[window makeFirstResponder:window.contentView];
    textEntryOpen=0;front_mouse_update();dispatch_semaphore_signal(sem);};
   [cv addSubview:bar];openBar=bar;
+#endif
   runtime_input_clear();
   if(window.miniaturized)[window deminiaturize:nil];
   if(!assume_focus()){[NSApp activateIgnoringOtherApps:YES];[window makeKeyAndOrderFront:nil];}   /* test windows never take the keyboard */
+#if defined(GAME_KIRBY)
+  [window makeFirstResponder:field];
+#else
   [window makeFirstResponder:bar.field];
   runtime_gamepad_text_capture(1);[bar startController];
   textEntryOpen=1;front_mouse_update();   /* the pointer is the player's while typing */
+#endif
   fprintf(stderr,"[totk] keyboard: text entry bar shown (%s)\n",prompt.UTF8String);
  });
  dispatch_semaphore_wait(sem,DISPATCH_TIME_FOREVER);
@@ -650,6 +1306,9 @@ int runtime_front_text_input(const RuntimeTextRequest *req,char *out,size_t out_
 }
 static int viReady;
 static unsigned displayIdentity,layerIdentity;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+static void vi_initialize(void){if(!metalLayer)runtime_fail("VI requires native macOS window");viReady=1;fprintf(stderr,"[totk] native VI display initialized\n");}
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 static void vi_initialize(void){if(!metalLayer)runtime_fail("VI requires native macOS window");viReady=1;fprintf(stderr,"[totk] native VI display initialized\n");}
 #else
@@ -665,13 +1324,19 @@ static void headless_layer(void){
 }
 static void vi_initialize(void){headless_layer();if(!metalLayer)runtime_fail("VI requires native macOS window");viReady=1;fprintf(stderr,"[totk] native VI display initialized\n");}
 #endif
+#endif
 static uint32_t vi_open(void **out){if(!viReady||!out)return 0xf601;*out=&displayIdentity;return 0;}
 static uint32_t vi_layer(void **out,void *display){if(!out||display!=&displayIdentity)return 0xf601;*out=&layerIdentity;return 0;}
 static uint32_t vi_window(void **out,void *layer){if(!out||layer!=&layerIdentity)return 0xf601;*out=front_metal_layer();return 0;}
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+static uint32_t vi_scale(void *layer,int mode){if(layer!=&layerIdentity)return 0xf601;(void)mode;return 0;}
+#endif
 static uint32_t vi_vsync(void *ev,void *display){
  if(!ev||display!=&displayIdentity)return 0xf601;hle_bind_system_event(ev,1);
  pthread_mutex_lock(&vsyncLock);if(vsyncCount>=16)runtime_fail("VI display event limit");vsyncEvents[vsyncCount++]=ev;pthread_mutex_unlock(&vsyncLock);return 0;
 }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_ODYSSEY)
 #elif defined(GAME_MK8DX)
 /* As games/totk's: the layer's scaling mode (Mario Kart 8 Deluxe sets 2, FitToLayer, after CreateLayer); the window scales itself. */
@@ -691,14 +1356,22 @@ static void vi_finalize(void){}
 /* As games/totk's: the layer's scaling mode (Mario Kart 8 Deluxe sets 2, FitToLayer, after CreateLayer); the window scales itself. */
 static uint32_t vi_scaling_mode(void *layer,int mode){if(layer!=&layerIdentity)return 0xf601;(void)mode;return 0;}
 #endif
+#endif
 void *runtime_front_override(const char *name){
  static const struct{const char *name;void *fn;} entries[]={
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_ODYSSEY)
 #else
  {"_ZN2nn2vi19SetLayerScalingModeEPNS0_5LayerENS0_11ScalingModeE",vi_scaling_mode},
 #endif
+#endif
  {"_ZN2nn2vi10InitializeEv",vi_initialize},{"_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE",vi_open},
  {"_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayE",vi_layer},{"_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE",vi_window},
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+ {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE",vi_vsync},
+ {"_ZN2nn2vi19SetLayerScalingModeEPNS0_5LayerENS0_11ScalingModeE",vi_scale}};
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
  {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE",vi_vsync}};
 #else
@@ -706,6 +1379,7 @@ void *runtime_front_override(const char *name){
  {"_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayEii",vi_layer_sized},{"_ZN2nn2vi12SetLayerCropEPNS0_5LayerEiiii",vi_layer_crop},
  {"_ZN2nn2vi12DestroyLayerEPNS0_5LayerE",vi_destroy_layer},{"_ZN2nn2vi12CloseDisplayEPNS0_7DisplayE",vi_close_display},
  {"_ZN2nn2vi8FinalizeEv",vi_finalize}};
+#endif
 #endif
  for(unsigned i=0;i<sizeof(entries)/sizeof(*entries);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;
 }

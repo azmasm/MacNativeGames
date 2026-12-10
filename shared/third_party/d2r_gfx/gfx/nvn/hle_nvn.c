@@ -1,8 +1,12 @@
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#include "dm_signpost.h"   // Odyssey: os_signpost stall markers
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #include "dm_signpost.h"   // Odyssey: os_signpost stall markers
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 #include "dm_signpost.h"   // Odyssey: os_signpost stall markers
+#endif
 #endif
 #endif
 #include <malloc/malloc.h>
@@ -143,13 +147,24 @@ static int call_stats_on(void);
 static void call_stats_end(const void *cb, const uint8_t *copy);
 NVN(nvnDeviceBuilderSetDefaults, void, NVNdeviceBuilder *b) { memset(b, 0, sizeof(dev_builder_t)); }
 NVN(nvnDeviceBuilderSetFlags, void, NVNdeviceBuilder *b, int f) { ((dev_builder_t *)b)->flags = f; }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+// The zero-valued NVN device depth mode is -w..w; keep translation in sync
+// even when a game uses the default and never calls SetDepthMode.
+static _Atomic int g_depth_near_minus_w = 1;
+#endif
 NVN(nvnDeviceInitialize, NVNboolean, NVNdevice *d, const NVNdeviceBuilder *b) {
     dev_t_ *o = (dev_t_ *)d; memset(o, 0, sizeof *o);
     o->magic = MAGIC('D', 'E', 'V', 0); o->flags = ((const dev_builder_t *)b)->flags;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    atomic_store(&g_depth_near_minus_w, o->depth_mode == NVN_DEPTH_MODE_NEAR_IS_MINUS_W);
+#endif
     OLOG("DeviceInitialize %p flags=%#x", (void *)d, o->flags);
     return 1;
 }
 NVN(nvnDeviceFinalize, void, NVNdevice *d) { ((dev_t_ *)d)->magic = 0; }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+NVN(nvnDeviceSetIntermediateShaderCache, void, NVNdevice *d, int size) { (void)d; (void)size; }
+#endif
 NVN(nvnDeviceGetProcAddress, PFNNVNGENERICFUNCPTRPROC, const NVNdevice *d, const char *name) {
     (void)d; return (PFNNVNGENERICFUNCPTRPROC)runtime_hle_wrap_named(nvn_lookup(name), name);
 }
@@ -157,6 +172,23 @@ NVN(nvnDeviceGetProcAddress, PFNNVNGENERICFUNCPTRPROC, const NVNdevice *d, const
 // 设备属性：Tegra X1 实测值（nnheaders nvn_DeviceConstantsNX.h，在 SMO 上逐项调 nvnDeviceGetInteger 得到）
 // Device properties: values measured on Tegra X1 (nnheaders nvn_DeviceConstantsNX.h, obtained by calling nvnDeviceGetInteger item by item on SMO)
 static const int g_devinfo[] = {
+#if defined(GAME_ACNH)
+#if defined(GAME_ACNH) && (ACNH_VERSION_RAW == 2097152 || ACNH_VERSION_RAW == 2228224)   // the 3.0 line: one SDK
+    [0x00] = 55, [0x01] = 15,   // 3.0.1 main+0x37b6eec checks major 55, minor >= 15 (3.0.3: same SDK). Unsupported calls still stop.
+#elif defined(GAME_ACNH)
+    [0x00] = 53, [0x01] = 312,  // ACNH 1.2.1 main+0x1a845e4 requires minor >= 312 (0x138).
+#elif defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_KIRBY)
+    [0x00] = 53, [0x01] = 311,  // Odyssey 1.3.0 main+0x9414c4 checks 53; +0x9414d0 requires minor >= 311.
+#else
+    [0x00] = 55, [0x01] = 15,   // Experimental ABI target: TOTK main+e9d614 requires major 55, minor >= 15. Unsupported functions stop.
+#endif
+#elif defined(GAME_KIRBY)
+#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_KIRBY)
+    [0x00] = 53, [0x01] = 311,  // Odyssey 1.3.0 main+0x9414c4 checks 53; +0x9414d0 requires minor >= 311.
+#else
+    [0x00] = 55, [0x01] = 15,   // Experimental ABI target: TOTK main+e9d614 requires major 55, minor >= 15. Unsupported functions stop.
+#endif
+#else
 #if defined(GAME_ODYSSEY)
 #if defined(GAME_BOTW) || defined(GAME_ODYSSEY)
     [0x00] = 53, [0x01] = 311,  // Odyssey 1.3.0 main+0x9414c4 checks 53; +0x9414d0 requires minor >= 311.
@@ -181,6 +213,7 @@ static const int g_devinfo[] = {
     [0x00] = 53, [0x01] = 311,  // Breath of the Wild 1.6.0 main+0xe55304 requires major 53, minor >= 311 (botw.md).
 #else
     [0x00] = 55, [0x01] = 15,   // Experimental ABI target: TOTK main+e9d614 requires major 55, minor >= 15. Unsupported functions stop.
+#endif
 #endif
 #endif
 #endif
@@ -212,6 +245,15 @@ NVN(nvnDeviceGetInteger, void, const NVNdevice *d, NVNdeviceInfo what, int *out)
     }
     OLOG("DeviceGetInteger %#x -> %d", w, *out);
 }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+/* Metal chooses fast-clear encodings itself; this backend has no programmable
+ * NVN fast-clear registry. Report unavailable so the game retains normal clears. */
+NVN(nvnDeviceRegisterFastClearColor, NVNboolean, NVNdevice *d,const float *color,NVNformat format){(void)d;(void)color;(void)format;return 0;}
+// TOTK: fast-clear registration is an optimisation hint; "not registered" keeps the normal clear path.
+NVN(nvnDeviceRegisterFastClearColori, NVNboolean, NVNdevice *d, const int *c, NVNformat f) { (void)d; (void)c; (void)f; return 0; }
+NVN(nvnDeviceRegisterFastClearColorui, NVNboolean, NVNdevice *d, const uint32_t *c, NVNformat f) { (void)d; (void)c; (void)f; return 0; }
+NVN_NOPROTO(nvnDeviceRegisterFastClearDepth, NVNboolean, NVNdevice *d) { (void)d; return 0; }
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 /* Metal chooses fast-clear encodings itself; this backend has no programmable
  * NVN fast-clear registry. Report unavailable so the game retains normal clears. */
@@ -240,12 +282,26 @@ NVN(nvnDeviceRegisterFastClearColorui, NVNboolean, NVNdevice *d, const uint32_t 
 NVN_NOPROTO(nvnDeviceRegisterFastClearDepth, NVNboolean, NVNdevice *d) { (void)d; return 0; }
 #endif
 #endif
+#endif
 NVN(nvnDeviceGetImageHandle, NVNimageHandle, const NVNdevice *d, int id) { (void)d; return (NVNimageHandle)id; }
 // 分离贴图 / 采样器句柄：值 = 描述符号（采样器号放 20 位以上，与组合句柄的位布局一致）
 // Separate texture / sampler handles: value = descriptor index (the sampler index goes in bit 20 and above, consistent with the bit layout of combined handles)
 // TOTK: combined handle = texture id (20 bits) | sampler id << 20, the encoding the replay layer decodes.
 NVN(nvnDeviceGetTextureHandle, NVNtextureHandle, const NVNdevice *d, int tid, int sid) {
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    (void)d;
+    // Kirby binds an unassigned refractionDepthBuffer parameter while opening
+    // Pause. Preserve its invalid descriptor sentinel; do not alias a live
+    // texture. Replay still checks reflected slots before choosing its dummy texture.
+    if (tid == -1 && sid >= 0 && sid < (1 << 12)) {
+        static _Atomic unsigned unbound;
+        if (atomic_fetch_add(&unbound, 1) < 3) LOG("[kirby] preserved unbound texture descriptor sentinel (sampler %d)", sid);
+        return (NVNtextureHandle)(0xfffffu | (uint64_t)sid << 20);
+    }
+    if (tid < 0 || tid >= (1 << 20) || sid < 0 || sid >= (1 << 12)) die("texture handle ids out of range %d/%d", tid, sid);
+#else
     (void)d; if (tid < 0 || tid >= (1 << 20) || sid < 0 || sid >= (1 << 12)) die("texture handle ids out of range %d/%d", tid, sid);
+#endif
     return (NVNtextureHandle)((uint64_t)tid | (uint64_t)sid << 20);
 }
 NVN(nvnDeviceGetTexelFetchHandle, NVNtextureHandle, const NVNdevice *d, int tid) {
@@ -256,6 +312,12 @@ NVN(nvnDeviceGetSeparateSamplerHandle, NVNseparateSamplerHandle, const NVNdevice
 NVN(nvnDeviceInstallDebugCallback, void, NVNdevice *d, const PFNNVNDEBUGCALLBACKPROC cb, void *data, uint32_t enable) {
     dev_t_ *o = (dev_t_ *)d; o->dbg_cb = B(enable) ? (void *)cb : NULL; o->dbg_data = data;
 }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+static _Atomic int g_window_origin_mode = NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT;
+int totk_window_origin_mode(void) { return atomic_load(&g_window_origin_mode); }
+NVN(nvnDeviceSetWindowOriginMode, void, NVNdevice *d, NVNwindowOriginMode m) { ((dev_t_ *)d)->origin = m; atomic_store(&g_window_origin_mode, (int)m); LOG("[nvn] 窗口原点 %s", m ? "左上（同 D3D / Metal）" : "左下（GL）"); }
+NVN(nvnDeviceGetWindowOriginMode, NVNwindowOriginMode, const NVNdevice *d) { return (NVNwindowOriginMode)((const dev_t_ *)d)->origin; }
+#else
 NVN(nvnDeviceSetWindowOriginMode, void, NVNdevice *d, NVNwindowOriginMode m) { ((dev_t_ *)d)->origin = m; LOG("[nvn] 窗口原点 %s", m ? "左上（同 D3D / Metal）" : "左下（GL）"); }
 #if defined(GAME_ODYSSEY)
 #if defined(GAME_BOTW) || defined(GAME_ODYSSEY)
@@ -300,6 +362,7 @@ static _Atomic int g_depth_near_minus_w;
 #endif
 #endif
 #endif
+#endif
 int totk_depth_near_minus_w(void) { return atomic_load(&g_depth_near_minus_w); }
 NVN(nvnDeviceSetDepthMode, void, NVNdevice *d, NVNdepthMode m) { ((dev_t_ *)d)->depth_mode = m; atomic_store(&g_depth_near_minus_w, m == NVN_DEPTH_MODE_NEAR_IS_MINUS_W); LOG("[nvn] 深度模式 %s", m ? "近=0（同 D3D / Metal）" : "近=-w（GL）：顶点着色器翻译时做 z=(z+w)/2 转换"); }
 NVN(nvnDeviceFinalizeCommandHandle, void, NVNdevice *d, NVNcommandHandle h) { (void)d; (void)h; }
@@ -312,11 +375,15 @@ NVN(nvnMemoryPoolBuilderSetStorage, void, NVNmemoryPoolBuilder *b, void *m, size
 NVN(nvnMemoryPoolBuilderSetFlags, void, NVNmemoryPoolBuilder *b, int f) { ((pool_builder_t *)b)->flags = f; }
 // TOTK: logging switches checked on per-call paths (command memory, recording, submits) are read once.
 static int cmdlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CMD_LOG") != NULL; return on; }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+static int chainlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CHAIN_LOG") != NULL; return on; }   // once: EndRecording and Submit run per command buffer (upstream 9517487)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 static int chainlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CHAIN_LOG") != NULL; return on; }   // once: EndRecording and Submit run per command buffer (upstream 9517487)
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 static int chainlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CHAIN_LOG") != NULL; return on; }   // once: EndRecording and Submit run per command buffer (upstream 9517487)
+#endif
 #endif
 #endif
 static int poollog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_POOL_LOG") != NULL; return on; }
@@ -329,7 +396,11 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
     o->magic = MAGIC('P', 'O', 'O', 'L'); o->flags = s->flags; o->mem = s->mem; o->size = s->size;
     if ((o->flags & (NVN_MEMORY_POOL_FLAGS_PHYSICAL | NVN_MEMORY_POOL_FLAGS_VIRTUAL)) && !totk_vpool_init(o)) { o->magic = 0; return 0; }
     int gpu_visible = !(o->flags & NVN_MEMORY_POOL_FLAGS_GPU_NO_ACCESS);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    if (o->mem && gpu_visible) { for (uint64_t off = 0; off < o->size; off += (1ull << 29)) { uint64_t n = o->size - off; if (n > (1ull << 29)) n = 1ull << 29; mtl_pool_add(o->mem + off, n); } nvn_dirty_add_range(o->mem, o->size); }
+#else
     if (o->mem && gpu_visible) { mtl_pool_add(o->mem, o->size); nvn_dirty_add_range(o->mem, o->size); }
+#endif
     if (!o->mem) LOG("【红】MemoryPoolInitialize 池没有存储 flags=%#x size=%#llx", o->flags, o->size);
     OLOG("MemoryPool %p mem=%p size=%#llx flags=%#x", (void *)p, (void *)o->mem, o->size, o->flags);
     if (poollog_env()) LOG("[pool] %p mem=%p..%p size=%#llx flags=%#x game=%p", (void *)p, (void *)o->mem, (void *)(o->mem + o->size), o->size, o->flags, (void *)o->game_mem);
@@ -341,7 +412,11 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
 }
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
     pool_t *o = (pool_t *)p;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    if (o->mem && !(o->flags & NVN_MEMORY_POOL_FLAGS_GPU_NO_ACCESS)) { x_drain(); nvn_dirty_remove_range(o->mem); for (uint64_t off = 0; off < o->size; off += (1ull << 29)) mtl_pool_del(o->mem + off); }
+#else
     if (o->mem && !(o->flags & NVN_MEMORY_POOL_FLAGS_GPU_NO_ACCESS)) { x_drain(); nvn_dirty_remove_range(o->mem); mtl_pool_del(o->mem); }
+#endif
     totk_vpool_fini(o); o->magic = 0;
 }
 NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) { (void)p; (void)off; (void)n; }
@@ -350,6 +425,9 @@ NVN(nvnMemoryPoolMap, void *, const NVNmemoryPool *p){const pool_t *v=(const voi
 #ifdef GAME_BOTW
  if(v->magic!=MAGIC('P','O','O','L')||(v->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)||!v->mem){static int n;if(n++<12)LOG("【红】nvnMemoryPoolMap(%p) -> NULL: magic %#x flags %#x mem %p size %#llx",(void *)p,v->magic,v->flags,(void *)v->mem,(unsigned long long)v->size);}
 #endif
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+ if(v->magic!=MAGIC('P','O','O','L'))return NULL;return (v->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)?NULL:v->mem;}
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
  if(v->magic!=MAGIC('P','O','O','L'))return NULL;if(v->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)return NULL;
  if(v->mem){void mtl_pool_map(const pool_t *p);mtl_pool_map(v);}   /* GPU renderings into the pool reach the CPU's view (nvn_mtl.m, #1901) */
@@ -363,12 +441,16 @@ NVN(nvnMemoryPoolMap, void *, const NVNmemoryPool *p){const pool_t *v=(const voi
  if(v->magic!=MAGIC('P','O','O','L'))return NULL;return (v->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)?NULL:v->mem;}
 #endif
 #endif
+#endif
 NVN(nvnMemoryPoolMapVirtual, NVNboolean, NVNmemoryPool *p, int n, const NVNmappingRequest *r) {
     return (NVNboolean)totk_vpool_map((pool_t *)p, n, (const totk_mapping_request *)(const void *)r);
 }
 NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) { return (NVNbufferAddress)((const pool_t *)p)->mem; }
 
 // Buffer objects reference their pool; they do not own the backing allocation.
+#if defined(GAME_ACNH)
+static void guest_chain(const char *what);
+#endif
 typedef struct{NVNdevice *dev;pool_t *pool;int64_t off;uint64_t size;} totk_buffer_builder;
 typedef struct{uint32_t magic;pool_t *pool;int64_t off;uint64_t size;} totk_buffer;
 FITS(totk_buffer_builder,NVNbufferBuilder);FITS(totk_buffer,NVNbuffer);
@@ -376,6 +458,16 @@ NVN(nvnBufferBuilderSetDevice, void, NVNbufferBuilder *b,NVNdevice *d){((totk_bu
 NVN(nvnBufferBuilderSetDefaults, void, NVNbufferBuilder *b){NVNdevice *d=((totk_buffer_builder *)b)->dev;memset(b,0,sizeof(totk_buffer_builder));((totk_buffer_builder *)b)->dev=d;}
 NVN(nvnBufferBuilderSetStorage, void, NVNbufferBuilder *b,NVNmemoryPool *p,ptrdiff_t off,size_t size){totk_buffer_builder *v=(void *)b;v->pool=(void *)p;v->off=off;v->size=size;}
 NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *b,const NVNbufferBuilder *builder){const totk_buffer_builder *v=(const void *)builder;
+#if defined(GAME_ACNH)
+#if defined(GAME_BOTW) || defined(GAME_ACNH)
+ /* Breath of the Wild and Animal Crossing create buffers where the requested size exceeds the remaining pool size,
+    and never check the result: the real driver does not compare the two (the buffer is an address and a size),
+    so the buffer is made as asked and backed by the pool up to its extent. */
+ if(v->pool&&v->pool->magic==MAGIC('P','O','O','L')&&v->off>=0&&(uint64_t)v->off<=v->pool->size&&v->size>v->pool->size-(uint64_t)v->off){
+  static int n;if(n++<8){LOG("[nvn] buffer of %llu bytes at offset %lld of a %llu-byte pool %p (mem %p, flags %#x): made as asked (the driver does not check)",(unsigned long long)v->size,(long long)v->off,(unsigned long long)v->pool->size,(void *)v->pool,(void *)v->pool->mem,v->pool->flags);guest_chain("oversized buffer");}
+  *(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
+#endif
+#else
 #ifdef GAME_BOTW
  /* Breath of the Wild creates a 256 KiB buffer at the start of a 144 KiB pool and never checks the result: the driver does
     not compare the two (the buffer is an address and a size), so the buffer is made as asked and only its first part is
@@ -384,18 +476,56 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *b,const NVNbufferBuilder *builde
   static int n;if(n++<8){LOG("[nvn] buffer of %llu bytes at offset %lld of a %llu-byte pool %p (mem %p, flags %#x): made as asked (the driver does not check)",(unsigned long long)v->size,(long long)v->off,(unsigned long long)v->pool->size,(void *)v->pool,(void *)v->pool->mem,v->pool->flags);guest_chain("oversized buffer");}
   *(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
 #endif
+#endif
  if(!v->pool||v->pool->magic!=MAGIC('P','O','O','L')||v->off<0||(uint64_t)v->off>v->pool->size||v->size>v->pool->size-(uint64_t)v->off)return 0;*(totk_buffer *)b=(totk_buffer){MAGIC('B','U','F',0),v->pool,v->off,v->size};return 1;}
 NVN(nvnBufferFinalize, void, NVNbuffer *b){memset(b,0,sizeof(totk_buffer));}
 NVN(nvnBufferMap, void *, const NVNbuffer *b){const totk_buffer *v=(const void *)b;
+#if defined(GAME_ACNH)
+#if defined(GAME_BOTW) || defined(GAME_ACNH)
+ if(!(v->pool&&v->pool->mem)){static int n;if(n++<12)LOG("【红】nvnBufferMap(%p) -> NULL: magic %#x pool %p offset %lld size %llu",(void *)b,v->magic,(void *)v->pool,(long long)v->off,(unsigned long long)v->size);}
+#endif
+#else
 #ifdef GAME_BOTW
  if(!(v->pool&&v->pool->mem)){static int n;if(n++<12)LOG("【红】nvnBufferMap(%p) -> NULL: magic %#x pool %p offset %lld size %llu",(void *)b,v->magic,(void *)v->pool,(long long)v->off,(unsigned long long)v->size);}
+#endif
 #endif
  return v->pool&&v->pool->mem?v->pool->mem+v->off:NULL;}
 NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *b){return (uintptr_t)h_nvnBufferMap(b);}
 NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *b){return (void *)((const totk_buffer *)b)->pool;}
 NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *b){return ((const totk_buffer *)b)->off;}
 NVN(nvnBufferGetSize, size_t, const NVNbuffer *b){return ((const totk_buffer *)b)->size;}
+#if defined(GAME_ACNH)
+NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *b, ptrdiff_t off, size_t size) {
+    const totk_buffer *v = (const void *)b;
+    if (!v || v->magic != MAGIC('B','U','F',0) || !v->pool || !v->pool->mem) return;
+    if (off < 0) off = 0;
+    if ((uint64_t)off >= v->size) return;
+    uint64_t max_flush = v->size - (uint64_t)off;
+    if (v->off >= 0 && (uint64_t)v->off < v->pool->size) {
+        uint64_t pool_rem = v->pool->size - (uint64_t)v->off;
+        if ((uint64_t)off < pool_rem) {
+            uint64_t pool_max = pool_rem - (uint64_t)off;
+            if (max_flush > pool_max) max_flush = pool_max;
+        } else {
+            return;
+        }
+    }
+    if (size > max_flush) {
+        static int warned;
+        if (warned++ < 16) {
+            LOG("[nvn] clamping buffer flush range: off %lld size %zu -> %llu (buffer size %llu)",
+                (long long)off, size, (unsigned long long)max_flush, (unsigned long long)v->size);
+        }
+        size = (size_t)max_flush;
+    }
+    if (!size) return;
+    uint8_t *map = (uint8_t *)h_nvnBufferMap(b);
+    if (!map) return;
+    dm_guest_write_prepare(map + off, size);
+}
+#else
 NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *b,ptrdiff_t off,size_t size){const totk_buffer *v=(const void *)b;if(off<0||(uint64_t)off>v->size||size>v->size-(uint64_t)off)die("invalid NVN buffer flush range");dm_guest_write_prepare((uint8_t *)h_nvnBufferMap(b)+off,size);}
+#endif
 
 // ---------- 描述符池 ----------
 // ---------- Descriptor pools ----------
@@ -423,12 +553,15 @@ NVN(nvnSamplerPoolInitialize, NVNboolean, NVNsamplerPool *sp, const NVNmemoryPoo
 }
 NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { (void)sp; }
 NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { (void)sp; mtl_reg_samp(id, &((const samp_t *)s)->p); }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 /* Red Dead Redemption (SDK 15.3.2) registers samplers straight from their builders (NVN 55): the same parameters
    nvnSamplerInitialize would copy into the sampler. */
 NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) { (void)sp; mtl_reg_samp(id, &((const samp_builder_t *)b)->p); }
+#endif
 #endif
 #endif
 
@@ -672,6 +805,8 @@ NVN(nvnProgramFinalize, void, NVNprogram *p) { x_drain(); mtl_prog_release((prog
 static const void *control_intern(const void *control) {
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static const uint8_t **slots; static size_t cap, used;
     if (!control) return NULL;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
 #if defined(GAME_W3)
@@ -680,6 +815,7 @@ static const void *control_intern(const void *control) {
        unmapped), so reading 0x880 bytes faulted (2026-11-23). Only those bytes are read; the copy is zero-padded. */
     uint8_t own[CONTROL_BYTES]; uint32_t len; memcpy(&len, (const uint8_t *)control + 0x20, 4);
     if (len >= 0x7cc && len < CONTROL_BYTES) { memcpy(own, control, len); memset(own + len, 0, CONTROL_BYTES - len); control = own; }
+#endif
 #endif
 #endif
     uint64_t h = 1469598103934665603ull; const uint8_t *b = control;
@@ -704,11 +840,15 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData 
     if (n < 0 || n > 6) { LOG("【红】ProgramSetShaders 阶段数 %d", n); return 0; }
     mtl_prog_release(o); o->nstage = n; memcpy(o->sd, sd, n * sizeof *sd); o->serial = nvn_new_serial();
     for (int i = 0; i < n; i++) o->sd[i].control = control_intern(o->sd[i].control);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    mtl_prog_prefetch(o);
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     mtl_prog_prefetch(o);
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
     mtl_prog_prefetch(o);
+#endif
 #endif
 #endif
     OLOG("ProgramSetShaders %p n=%d data0=%#llx", (void *)p, n, n ? (unsigned long long)sd[0].data : 0ull);
@@ -842,11 +982,14 @@ NVN(nvnQueueBuilderGetQueueMemorySize, size_t, const NVNqueueBuilder *b) {
     return (o->cmd_sz + o->comp_sz + o->ctl_sz + 4095) & ~(size_t)4095;
 }
 NVN(nvnQueueBuilderSetQueueMemory, void, NVNqueueBuilder *b, void *m, size_t n) { QB(b)->mem = m; QB(b)->mem_sz = n; }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
 #if defined(GAME_W3)
 /* The Witcher 3 sets its queues' priority; the host keeps Metal's own scheduling (as games/totk's). */
 NVN_NOPROTO(nvnQueueBuilderSetQueuePriority, void, NVNqueueBuilder *b, int priority) { (void)b; (void)priority; }
+#endif
 #endif
 #endif
 NVN(nvnQueueInitialize, NVNboolean, NVNqueue *q, const NVNqueueBuilder *b) {
@@ -902,10 +1045,93 @@ static void cb_check(const cmd_t *o, const char *where) {
 #endif
 #define OP_RESERVE 24                             // 段尾永远留够一条 JUMP / END | Always keep enough room at the segment end for one JUMP / END
 
-NVN(nvnCommandBufferInitialize, NVNboolean, NVNcommandBuffer *c, NVNdevice *d) {
-    memset(c, 0, sizeof(cmd_t)); CB(c)->magic = MAGIC('C', 'M', 'D', 'B'); CB(c)->dev = d; CB(c)->inline_cur = ~0ull; CB(c)->inline_end = 0; return 1;
+#if defined(GAME_ACNH)
+static struct {
+    void **ptrs;
+    size_t count;
+    size_t cap;
+    pthread_mutex_t mu;
+} g_live_segs = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static void live_seg_replace(void *old_p, void *new_p) {
+    if (!new_p) return;
+    pthread_mutex_lock(&g_live_segs.mu);
+    if (old_p) {
+        for (size_t i = 0; i < g_live_segs.count; i++) {
+            if (g_live_segs.ptrs[i] == old_p) {
+                g_live_segs.ptrs[i] = new_p;
+                pthread_mutex_unlock(&g_live_segs.mu);
+                return;
+            }
+        }
+    }
+    for (size_t i = 0; i < g_live_segs.count; i++) {
+        if (g_live_segs.ptrs[i] == new_p) {
+            pthread_mutex_unlock(&g_live_segs.mu);
+            return;
+        }
+    }
+    if (g_live_segs.count >= g_live_segs.cap) {
+        size_t ncap = g_live_segs.cap ? g_live_segs.cap * 2 : 256;
+        void **np = realloc(g_live_segs.ptrs, ncap * sizeof(void *));
+        if (np) {
+            g_live_segs.ptrs = np;
+            g_live_segs.cap = ncap;
+        }
+    }
+    if (g_live_segs.count < g_live_segs.cap) {
+        g_live_segs.ptrs[g_live_segs.count++] = new_p;
+    }
+    pthread_mutex_unlock(&g_live_segs.mu);
 }
+
+static int live_seg_remove(void *p) {
+    if (!p) return 0;
+    pthread_mutex_lock(&g_live_segs.mu);
+    for (size_t i = 0; i < g_live_segs.count; i++) {
+        if (g_live_segs.ptrs[i] == p) {
+            g_live_segs.ptrs[i] = g_live_segs.ptrs[--g_live_segs.count];
+            pthread_mutex_unlock(&g_live_segs.mu);
+            return 1;
+        }
+    }
+    pthread_mutex_unlock(&g_live_segs.mu);
+    return 0;
+}
+
+#include "acnh_cmd_guard.h"   /* Animal Crossing command buffer guards; no-ops for other games */
+#endif
+NVN(nvnCommandBufferInitialize, NVNboolean, NVNcommandBuffer *c, NVNdevice *d) {
+#if defined(GAME_ACNH)
+    acnh_teardown_begin(c, "Initialize");
+    if (c && CB(c)->magic == MAGIC('C', 'M', 'D', 'B')) {
+        void *old_seg = CB(c)->seg;
+        if (old_seg && live_seg_remove(old_seg)) {
+            free(old_seg);
+        }
+    }
+    memset(c, 0, sizeof(cmd_t)); CB(c)->magic = MAGIC('C', 'M', 'D', 'B'); CB(c)->dev = d; CB(c)->inline_cur = ~0ull; CB(c)->inline_end = 0;
+    acnh_teardown_end();
+    return 1;
+#else
+    memset(c, 0, sizeof(cmd_t)); CB(c)->magic = MAGIC('C', 'M', 'D', 'B'); CB(c)->dev = d; CB(c)->inline_cur = ~0ull; CB(c)->inline_end = 0; return 1;
+#endif
+}
+#if defined(GAME_ACNH)
+NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) {
+    acnh_teardown_begin(c, "Finalize");
+    if (!c || CB(c)->magic != MAGIC('C', 'M', 'D', 'B')) { acnh_teardown_end(); return; }
+    void *seg = CB(c)->seg;
+    CB(c)->seg = CB(c)->cur = CB(c)->end = NULL;
+    CB(c)->magic = 0;
+    if (seg && live_seg_remove(seg)) {
+        free(seg);
+    }
+    acnh_teardown_end();
+}
+#else
 NVN(nvnCommandBufferFinalize, void, NVNcommandBuffer *c) { free(CB(c)->seg); CB(c)->seg = CB(c)->cur = CB(c)->end = NULL; CB(c)->magic = 0; }
+#endif
 NVN(nvnCommandBufferSetMemoryCallback, void, NVNcommandBuffer *c, PFNNVNCOMMANDBUFFERMEMORYCALLBACKPROC cb) { CB(c)->cb = cb; }
 NVN(nvnCommandBufferSetMemoryCallbackData, void, NVNcommandBuffer *c, void *d) { CB(c)->cb_data = d; }
 static uint8_t *align8(uint8_t *p) { return (uint8_t *)(((uintptr_t)p + 7) & ~(uintptr_t)7); }
@@ -934,11 +1160,23 @@ static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, si
 // encodings); our records are larger and would overwrite each other there. The game's memory is accounted only.
 static void cmd_reserve(cmd_t *o, size_t need) {
     if (o->seg && o->cur + need + OP_RESERVE <= o->end) return;
+#if defined(GAME_ACNH)
+    acnh_seg_lock();
+    size_t used = acnh_seg_used(o);
+#else
     size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
+#endif
     size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0; if (!cap) cap = 64 << 10;
     while (used + need + OP_RESERVE > cap) cap *= 2;
+#if defined(GAME_ACNH)
+    void *old_seg = o->seg;
+#endif
     uint8_t *b = realloc(o->seg, cap); if (!b) die("command recording buffer allocation (%zu bytes)", cap);
     o->seg = b; o->cur = b + used; o->end = b + cap;
+#if defined(GAME_ACNH)
+    live_seg_replace(old_seg, b);
+    acnh_seg_unlock();
+#endif
 }
 
 // TOTK diagnostics: guest return chain of the current NVN call (frames link through runtime_hle_switch).
@@ -1007,12 +1245,18 @@ static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) {
 #ifdef GAME_BOTW
     cb_check(o, "record");
 #endif
+#if defined(GAME_ACNH)
+    acnh_cb_check(o, "record");
+#endif
     size = (size + 7) & ~7u;
     cmd_reserve(o, size);
     if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.bytes += size; g_cs.recs++; pthread_mutex_unlock(&g_cs_mu); }
     uint8_t *p = o->cur; o->cur += size; o->cmd_used += size; o->hw_used += size; o->last_rec = size; put_hdr(p, 0, size);
 #ifdef GAME_BOTW
     cb_seen_set(o);
+#endif
+#if defined(GAME_ACNH)
+    acnh_cb_seen(o);
 #endif
     return p;
 }
@@ -1022,12 +1266,29 @@ static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) {
    BindVertexAttribState 1+n words, BindVertexStreamState 16+n words, BindVertexBuffer 6 words each (address + limit). */
 static void hw_fix(cmd_t *o, size_t bytes) { o->hw_used += bytes; o->hw_used -= o->last_rec; o->last_rec = bytes; }
 static int reclog_limit(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RECLOG"); v = e ? atoi(e) : 0; } return v; }
+#if defined(GAME_KIRBY)
+/* Diagnostic KIRBY_EVT_TRACE=<lo>-<hi>: per-thread timeline of recording, list calls, submits and presents. */
+static void evt_trace(const char *what, const void *obj, int n) {
+    static int init; static uint64_t lo, hi; if (!init) { init = 1; const char *e = getenv("KIRBY_EVT_TRACE"); unsigned long long x, y; if (e && sscanf(e, "%llu-%llu", &x, &y) == 2) { lo = x; hi = y; } }
+    if (!hi || g_frame < lo || g_frame > hi) return;
+    uint64_t tid; pthread_threadid_np(NULL, &tid);
+    LOG("[evt] F%llu t=%.3f tid=%llu %s %p %d", (unsigned long long)g_frame, now_ns() / 1e6, (unsigned long long)tid, what, obj, n);
+}
+NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) { evt_trace("begin", c, 0);
+#else
 NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) {
+#endif
     cmd_t *o = CB(c);
+#if defined(GAME_ACNH)
+    acnh_rec_claim(c);
+#endif
     if (o->recording) LOG("【红】BeginRecording 重入");
     o->recording = 1; o->cur = o->seg;   /* the previous recording was copied at EndRecording */
 #ifdef GAME_BOTW
     cb_seen_set(o);
+#endif
+#if defined(GAME_ACNH)
+    acnh_cb_seen(o);
 #endif
     o->rec_start = o->cmd_used;
     uint8_t *p = cmd_alloc(o, 8); put_hdr(p, OP_BEGIN, 8); o->hw_used -= 8;   /* BEGIN/END records have no hardware equivalent */
@@ -1190,14 +1451,22 @@ static void cbk_compact(void) {
     }
     free(ob); g_cbk_used = live; g_cbk_empty = 0; g_cbk_compactions++;
 }
+#if defined(GAME_KIRBY)
+NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) { evt_trace("end", c, 0);
+#else
 NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
+#endif
     cmd_t *o = CB(c);
     size_t hw_before = o->hw_used; uint8_t *p = cmd_alloc(o, 8); put_hdr(p, OP_END, 8); o->hw_used -= 8;
     o->recording = 0;
     if (reclog_limit() && (int)t_rec_n < reclog_limit()) { char line[1024]; size_t n = 0; t_rec_n++;
         for (unsigned i = 1; i < OP_COUNT_ && n < sizeof line - 24; i++) if (t_rec_hist[i]) n += snprintf(line + n, sizeof line - n, " op%u×%u", i, t_rec_hist[i]);
         LOG("[rec] #%u cb=%p ours=%zu hw=%zu%s", t_rec_n, (void *)c, o->cmd_used - o->rec_start - 16, hw_before - o->hw_start, line); }
+#if defined(GAME_ACNH)
+    uint8_t *copy = acnh_flatten(o, c);
+#else
     uint8_t *copy = flatten_recording(o->seg);
+#endif
     if (call_stats_on()) call_stats_end(c, copy);
     /* Finalizing the recorder does not retire its handle; only reusing the backing control region does. */
 #ifdef GAME_BOTW
@@ -1232,6 +1501,12 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     pthread_mutex_unlock(&g_copy_mu);
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
+#if defined(GAME_ACNH)
+    if (chainlog_env()) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
+    acnh_rec_release(c);
+#elif defined(GAME_KIRBY)
+    if (chainlog_env()) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     if (chainlog_env()) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
 #else
@@ -1239,6 +1514,7 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     if (chainlog_env()) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
 #else
     if (getenv("TOTK_CHAIN_LOG")) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
+#endif
 #endif
 #endif
 #ifdef GAME_BOTW
@@ -1348,7 +1624,11 @@ NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcom
     for (int i = 0; i < n; i++) inline_recording(c, h[i]);
 #endif
 }
+#if defined(GAME_KIRBY)
+NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) { evt_trace("call", h && n ? (const void *)(uintptr_t)h[0] : NULL, n);
+#else
 NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
+#endif
     if (cmdlog_env()) for (int i = 0; i < n; i++) LOG("[cmd] CallCommands cb=%p handle=%#llx", (void *)c, (unsigned long long)h[i]);
     life_call(c, n, h, "call");
 #ifdef GAME_BOTW
@@ -1888,10 +2168,13 @@ NVN(nvnCommandBufferSetRenderEnableConditional, void, NVNcommandBuffer *c, NVNco
     p_render_cond *r = REC(c, OP_RENDER_COND, p_render_cond); r->mode = (int32_t)m; r->pad = 0; r->addr = a;
 }
 // Rasterizer discard runs vertex work without rasterising; with no transform feedback that is the same as not drawing.
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
 #if defined(GAME_W3)
 NVN(nvnCommandBufferSetPatchSize, void, NVNcommandBuffer *c, int n) { REC(c, OP_PATCH_SIZE, p_flag)->value = n; }   // tessellation: input vertices per patch (OP_PATCH_SIZE)
+#endif
 #endif
 #endif
 NVN(nvnCommandBufferSetRasterizerDiscard, void, NVNcommandBuffer *c, uint32_t e) { REC(c, OP_RASTER_DISCARD, p_flag)->value = B(e) != 0; }
@@ -1905,6 +2188,11 @@ static int diag_env_once_on(void) {
     int v = atomic_load_explicit(&g_diag_env_once, memory_order_relaxed);
     if (v < 0) {
         const char *e = getenv("TOTK_DIAG_ENV_ONCE"); int initial = -1;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+        // On by default (upstream 9517487): the range is read once; getenv on every BindProgram cost TotK 26 ms of CPU per
+        // second. TOTK_DIAG_ENV_ONCE=0 or the diag_env_once flag brings back the per-call lookup.
+        int desired = !(e && !strcmp(e, "0"));
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
         // On by default (upstream 9517487): the range is read once; getenv on every BindProgram cost TotK 26 ms of CPU per
         // second. TOTK_DIAG_ENV_ONCE=0 or the diag_env_once flag brings back the per-call lookup.
@@ -1916,6 +2204,7 @@ static int diag_env_once_on(void) {
         int desired = !(e && !strcmp(e, "0"));
 #else
         int desired = e && !strcmp(e, "1");
+#endif
 #endif
 #endif
         atomic_compare_exchange_strong(&g_diag_env_once, &initial, desired);
@@ -2193,6 +2482,15 @@ NVN(nvnCommandBufferCopyTextureToTexture, void, NVNcommandBuffer *c, const NVNte
     p_copy_t2t *o = REC(c, OP_COPY_T2T, p_copy_t2t); o->src = tex_pin(s); o->dst = tex_pin(d);
     copy_view(&o->sv, &o->has_sv, sv); copy_view(&o->dv, &o->has_dv, dv); o->sr = *sr; o->dr = *dr; o->flags = flags;
 }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) { REC(c, OP_COPY_STRIDE, p_copy_stride)->stride = st; }
+NVN(nvnCommandBufferSetCopyImageStride, void, NVNcommandBuffer *c, ptrdiff_t st) {
+    (void)c;
+    if (st != 0) { fprintf(stderr, "[nvn] nonzero copy image stride %td unsupported\n", st); abort(); }
+}
+NVN(nvnCommandBufferGetCopyRowStride, ptrdiff_t, const NVNcommandBuffer *c) { (void)c; return 0; }
+NVN(nvnCommandBufferGetCopyImageStride, ptrdiff_t, const NVNcommandBuffer *c) { (void)c; return 0; }
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) { REC(c, OP_COPY_STRIDE, p_copy_stride)->stride = st; }
 #else
@@ -2206,6 +2504,7 @@ NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) {
 NVN(nvnCommandBufferSetCopyImageStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 1, 0}; }
 #else
 NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) { REC(c, OP_COPY_STRIDE, p_copy_stride)->stride = st; }
+#endif
 #endif
 #endif
 NVN(nvnCommandBufferSetBlendColor, void, NVNcommandBuffer *c, const float *v) { memcpy(REC(c, OP_BLEND_COLOR, p_blend_color)->rgba, v, 16); }
@@ -2331,6 +2630,8 @@ static int async_replay(void) {
     return v;
 }
 static void submit_exec(int n, const uint64_t *h, void *ucap);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #else
 #if defined(GAME_P5R) || defined(GAME_W3)
@@ -2341,6 +2642,7 @@ static void submit_exec(int n, const uint64_t *h, void *ucap);
 static pthread_mutex_t g_replay_mu = PTHREAD_MUTEX_INITIALIZER;
 static void replay_lock(void) { pthread_mutex_lock(&g_replay_mu); }
 static void replay_unlock(void) { pthread_mutex_unlock(&g_replay_mu); }
+#endif
 #endif
 #endif
 static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame);
@@ -2424,7 +2726,11 @@ static int fence_wait(uint64_t k, uint64_t timeout_ns) {
     return mtl_wait(f, timeout_ns > used ? timeout_ns - used : 0);
 }
 
+#if defined(GAME_KIRBY)
+NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) { evt_trace("submit", q, n);
+#else
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {
+#endif
     NVN_BLOCKING();
 #ifdef GAME_BOTW
     NVNcommandHandle mapped[64]; NVNcommandHandle *heap = n > 64 ? malloc(sizeof *heap * (size_t)n) : NULL;
@@ -2459,6 +2765,9 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
 #endif
         return;
     }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    submit_exec(n, (const uint64_t *)h, NULL);
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     submit_exec(n, (const uint64_t *)h, NULL);
 #else
@@ -2466,6 +2775,7 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     replay_lock(); submit_exec(n, (const uint64_t *)h, NULL); replay_unlock();
 #else
     submit_exec(n, (const uint64_t *)h, NULL);
+#endif
 #endif
 #endif
     /* Measurement only, DM_EXP_SUBMIT_WAIT=1: the submit returns once the GPU has finished it, so the game cannot write
@@ -2485,6 +2795,9 @@ static void submit_exec(int n, const uint64_t *h, void *ucap) {
         unsigned ops = 0, draws = 0, calls = 0; const uint8_t *p = (const uint8_t *)h[i];
         for (;;) { op_hdr hh; memcpy(&hh, p, sizeof hh); ops++; if (hh.op == OP_DRAW || hh.op == OP_DRAW_IDX) draws++; if (hh.op == OP_CALL) calls++; if (hh.op == OP_END || hh.size < 8 || ops > 1000000) break; p += hh.size; }
         LOG("[cmd] Submit %d/%d handle=%#llx ops=%u draws=%u calls=%u", i, n, (unsigned long long)h[i], ops, draws, calls); }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    if (chainlog_env()) { static int k; if (k++ < 20) guest_chain("Submit"); }
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     if (chainlog_env()) { static int k; if (k++ < 20) guest_chain("Submit"); }
 #else
@@ -2492,6 +2805,7 @@ static void submit_exec(int n, const uint64_t *h, void *ucap) {
     if (chainlog_env()) { static int k; if (k++ < 20) guest_chain("Submit"); }
 #else
     if (getenv("TOTK_CHAIN_LOG")) { static int k; if (k++ < 20) guest_chain("Submit"); }
+#endif
 #endif
 #endif
     uint64_t t0 = now_ns(), c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), i0, y0, s0 = thr_sys_ns(); thr_counts(&i0, &y0);
@@ -2522,12 +2836,16 @@ static void nvn_nop(void) {}
 // TOTK: entries that would silently drop GPU work (indirect draws/dispatch, downsample, depth bounds test) were removed
 // so a real call stops at the unimplemented stub. WaitSync/WaitEvent rely on in-order replay on the single Metal queue.
 static const char *const g_nops[] = {
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    "nvnCommandBufferSetPatchSize",
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     "nvnCommandBufferSetPatchSize",
 #else
 #if defined(GAME_W3)
 #else
     "nvnCommandBufferSetPatchSize",
+#endif
 #endif
 #endif
     "nvnCommandBufferWaitSync",
@@ -2637,15 +2955,29 @@ static void rt_comp_tick(uint64_t period_ns);
 static int g_uncapped;   // TOTK_UNCAPPED configured, see present_cfg; suspended while frame interpolation paces the game (uncapped_now)
 static int g_paced_hz;   // the display-following rate, used instead of UNCAPPED_HZ while interpolation paces the game
 #include "totk_mfx_mode.h"   /* totk_mfx.m: frame interpolation mode of this game frame (TOTK_MFX, key 2) */
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #include "odyssey_mfx.h"
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 #include "odyssey_mfx.h"
+#endif
 #endif
 #endif
 /* TOTK: frame interpolation at 30 fps or at half the refresh rate paces the game itself, so it suspends the uncapped mode;
    the uncapped interpolation mode keeps it. Key 2 cycles the modes at run time (2026-10-16 night). */
+#if defined(GAME_ACNH)
+/* The leaderboard's pacing (runtime/board_upload.h, as games/odyssey): no frame lock and no interpolation. The frame rate
+   Animal Crossing plays at (30, 60 or 120, runtime/frame_rate.c) is the game's own clock, picked before the launch and
+   fixed for the run, as Super Mario Odyssey's 60 Hz is, not a cap the player sets while playing; MetalFX frame
+   interpolation is not offered for this game (the settings panel's Display page). */
+void nvn_board_pacing(int *lock, int *interp) {
+    *lock = 0;
+    *interp = 0;
+}
+#elif defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 /* The leaderboard's pacing (runtime/board_upload.h, as games/totk): no frame lock (the game keeps its own 60 Hz clock and the
    player picks no cap), and interpolation as the game rate it holds (60+60: 60), 0 when off. Only play without
@@ -2663,12 +2995,17 @@ void nvn_board_pacing(int *lock, int *interp) {
     *lock = 0;
     *interp = mfx_enabled() == MFX_OFF ? 0 : 60;
 }
+#endif
 #endif
 #endif
 static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && (m == MFX_OFF || m == MFX_MAX); }
 /* 30+30 on a display whose rate is not a multiple of 30 (the user's 100 Hz): the game is paced by our own clock at exactly
    30 fps instead of by the display link (3 refreshes would be 33 fps); the display link still shows each picture at a refresh. */
 static int mfx_own_clock(void) { return mfx_enabled() == MFX_30 && (g_paced_hz <= 0 || g_paced_hz % 30); }
+#if defined(GAME_ACNH)
+int nvn_screen_own_clock(void);   /* a fixed game rate on a screen that is not a multiple of it: below, before present_cfg */
+#elif defined(GAME_KIRBY)
+#else
 #if defined(GAME_ODYSSEY)
 /* Odyssey 60+60 (odyssey_mfx.h): the game keeps its fixed 60 Hz step on our own clock while the screen runs at 120 Hz. */
 static int odyssey_mfx_clock(void) { return mfx_enabled() == MFX_HALF; }
@@ -2680,6 +3017,7 @@ int nvn_screen_own_clock(void);   /* a fixed game rate on a screen that is not a
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 /* Odyssey 60+60 (odyssey_mfx.h): the game keeps its fixed 60 Hz step on our own clock while the screen runs at 120 Hz. */
 static int odyssey_mfx_clock(void) { return mfx_enabled() == MFX_HALF; }
+#endif
 #endif
 #endif
 /* Opt-in until live scene/clock validation (Breath of the Wild: on by default, UNCAPPED_INTERVAL_FROM_ENV in nvn_obj.h).
@@ -2701,6 +3039,12 @@ static void sleep_until_ns(uint64_t dl);
 static uint64_t present_period(const win_t *o);
 static unsigned present_ticks(const win_t *o);
 extern void runtime_frame_step_update(uint64_t now_ns) __attribute__((weak_import));
+#if defined(GAME_ACNH)
+extern unsigned runtime_present_interval(unsigned interval) __attribute__((weak_import));
+extern void movie_host_tick(void) __attribute__((weak_import));   /* TOTK runtime/movie_host.c: pre-rendered cutscenes at their own frame rate */
+#elif defined(GAME_KIRBY)
+extern void movie_host_tick(void) __attribute__((weak_import));   /* TOTK runtime/movie_host.c: pre-rendered cutscenes at their own frame rate */
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 extern void movie_host_tick(void) __attribute__((weak_import));   /* TOTK runtime/movie_host.c: pre-rendered cutscenes at their own frame rate */
 #else
@@ -2712,10 +3056,14 @@ extern void movie_host_tick(void) __attribute__((weak_import));   /* runtime/mov
 extern void movie_host_tick(void) __attribute__((weak_import));   /* TOTK runtime/movie_host.c: pre-rendered cutscenes at their own frame rate */
 #endif
 #endif
+#endif
 __attribute__((weak)) void dm_main_yield_stats(uint64_t *n, uint64_t *ns) { *n = 0; *ns = 0; }   // 宿主 hle_thread.c 提供真值；图形单测里为 0 | The host's hle_thread.c provides the ground truth; 0 in graphics unit tests
 __attribute__((weak)) uint32_t dm_guest_work_qos(unsigned *count) { if (count) *count = 0; return QOS_CLASS_UNSPECIFIED; }
 extern uint32_t mtl_present_qos(void);
 uint64_t g_frame_pub;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+_Atomic uint64_t g_fresh_frames;   /* frames that rendered a new picture (FPS box) */
+#endif
 static uint64_t g_acq_wait_ns, g_pq_wait_ns;   // 取图里节拍等待 / 等出图队列归还的累计，出图时按帧记（一帧内可有多次取图） | Accumulated display-link wait / wait for the present queue to return inside acquire, recorded per frame at present (there can be several acquires within one frame)
 uint64_t dm_nvn_frame_count(void) { return g_frame; }
 extern uint64_t g_t0_ns;   // 宿主进程起点（main.c；UIMSG 时间戳同基） | Host process start point (main.c; same base as the UIMSG timestamps)
@@ -2731,6 +3079,11 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         static uint64_t rt_period; uint64_t period = present_period(o);
         if (period && rt_period != period) { rt_period = period; set_time_constraint(period); }
         rt_comp_tick(period);
+#if defined(GAME_ACNH)
+        if (mtl_link_active() && !uncapped_now() && !mfx_own_clock() && !nvn_screen_own_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
+#elif defined(GAME_KIRBY)
+        if (mtl_link_active() && !uncapped_now() && !mfx_own_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
+#else
 #if defined(GAME_ODYSSEY)
         if (mtl_link_active() && !uncapped_now() && !mfx_own_clock() && !odyssey_mfx_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
 #elif defined(GAME_MK8DX)
@@ -2740,6 +3093,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         if (mtl_link_active() && !uncapped_now() && !mfx_own_clock() && !odyssey_mfx_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
 #else
         if (mtl_link_active() && !uncapped_now() && !mfx_own_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
+#endif
 #endif
 #endif
         else if (wait) sleep_until_ns(at);
@@ -2767,6 +3121,37 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     totk_tl(TL_ACQ_OUT, (uint64_t)*idx, 0);
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
 }
+#if defined(GAME_ACNH)
+#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_KIRBY) || defined(GAME_ACNH)
+/* NVN 53 (also called by Odyssey 1.3.0): the queue-side acquire. The same wait as nvnWindowAcquireTexture without a
+   sync: it returns once the texture may be drawn into, and every later GPU use of it is ordered after the present copy on
+   the one Metal queue. */
+NVN(nvnQueueAcquireTexture, NVNqueueAcquireTextureResult, NVNqueue *q, NVNwindow *w, int *idx) {
+    (void)q;
+    int ok = h_nvnWindowAcquireTexture(w, NULL, idx) == NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
+    { static int n; win_t *o = (win_t *)w;
+      if (n < 6) { n++; LOG("[nvn] QueueAcquireTexture -> %d (texture serial %llu; swapchain %llu / %llu)", *idx,
+                            (unsigned long long)(*idx >= 0 && *idx < o->ntex ? CTX(o->tex[*idx])->serial : 0),
+                            (unsigned long long)CTX(o->tex[0])->serial, (unsigned long long)(o->ntex > 1 ? CTX(o->tex[1])->serial : 0)); } }
+    return ok ? NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_SUCCESS : NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR;
+}
+#endif
+#elif defined(GAME_KIRBY)
+#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_KIRBY)
+/* NVN 53 (also called by Odyssey 1.3.0): the queue-side acquire. The same wait as nvnWindowAcquireTexture without a
+   sync: it returns once the texture may be drawn into, and every later GPU use of it is ordered after the present copy on
+   the one Metal queue. */
+NVN(nvnQueueAcquireTexture, NVNqueueAcquireTextureResult, NVNqueue *q, NVNwindow *w, int *idx) {
+    (void)q;
+    int ok = h_nvnWindowAcquireTexture(w, NULL, idx) == NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
+    { static int n; win_t *o = (win_t *)w;
+      if (n < 6) { n++; LOG("[nvn] QueueAcquireTexture -> %d (texture serial %llu; swapchain %llu / %llu)", *idx,
+                            (unsigned long long)(*idx >= 0 && *idx < o->ntex ? CTX(o->tex[*idx])->serial : 0),
+                            (unsigned long long)CTX(o->tex[0])->serial, (unsigned long long)(o->ntex > 1 ? CTX(o->tex[1])->serial : 0)); } }
+    return ok ? NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_SUCCESS : NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR;
+}
+#endif
+#else
 #if defined(GAME_ODYSSEY)
 #if defined(GAME_BOTW) || defined(GAME_ODYSSEY)
 /* NVN 53 (also called by Odyssey 1.3.0): the queue-side acquire. The same wait as nvnWindowAcquireTexture without a
@@ -2830,6 +3215,7 @@ NVN(nvnQueueAcquireTexture, NVNqueueAcquireTextureResult, NVNqueue *q, NVNwindow
 #endif
 #endif
 #endif
+#endif
 
 // 帧边界：每次出图打印 / 落盘本帧各 NVN 函数调用次数
 // Frame boundary: on each present, print / write to disk the call count of each NVN function for this frame
@@ -2844,19 +3230,34 @@ static void dump_frame(void) {
         const char *t = getenv("DM_NVN_TSV"); if (t && !(g_tsv = fopen(t, "w"))) LOG("【红】打不开 %s", t);
         if (g_tsv) fprintf(g_tsv, "# kind: nvn-per-frame  name 为 NVN 函数名时值 = 调用次数；@ 开头为计时埋点（ms / 个）\nframe\tname\tvalue\n");
     }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    uint64_t total = 0, draws = 0; unsigned nfn = 0;
+#else
     uint64_t total = 0; unsigned nfn = 0;
+#endif
     char line[8192]; size_t o = 0; line[0] = 0;
     for (unsigned i = 0; i < NVN_NFUNC; i++) {
         uint64_t c = atomic_load(&nvn_slot[i].cnt), d = c - g_prev[i];
         g_prev[i] = c;
         if (!d) continue;
         total += d; nfn++;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+        if (!strncmp(nvn_names[i], "nvnCommandBufferDraw", 20)) draws += d;
+#endif
         if (g_tsv && calls) fprintf(g_tsv, "%llu\t%s\t%llu\n", g_frame, nvn_names[i], d);
         if (g_frame <= (uint64_t)nframes && o < sizeof line - 96) o += snprintf(line + o, sizeof line - o, " %s=%llu", nvn_names[i] + 3, d);
     }
     if (g_tsv) fflush(g_tsv);
     if (g_frame <= (uint64_t)nframes) LOG("[nvn] %s %llu：%u 个函数 %llu 次调用 |%s", g_frame ? "帧" : "初始化", g_frame, nfn, total, line);
     else if (g_frame % 300 == 0) LOG("[nvn] 帧 %llu：%u 个函数 %llu 次调用", g_frame, nfn, total);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    /* Kirby: the game re-presents its last scene (a few draws, no UI pass) when its renderer skips a frame, so counting
+       presents overstated the frame rate. A frame counts as new when it draws at least a quarter of the recent maximum
+       (decaying, so menus with few draws still count); the FPS box shows the rate of new frames. */
+    { static double peak; peak = draws > peak ? (double)draws : peak * 0.98;
+      if (draws && (double)draws * 4 >= peak) atomic_fetch_add_explicit(&g_fresh_frames, 1, memory_order_relaxed);
+      static uint64_t last_fresh; if (g_frame && g_frame % 300 == 0) { uint64_t k = atomic_load(&g_fresh_frames); LOG("[nvn] new pictures to frame %llu: %llu of 300 presents", (unsigned long long)g_frame, (unsigned long long)(k - last_fresh)); last_fresh = k; } }
+#endif
     g_frame++; g_frame_pub = g_frame; cs_dump();
     { void runtime_watch_tick(uint64_t); runtime_watch_tick(g_frame); }   // TOTK diagnostic write watchpoint (TOTK_WATCH_ADDR)
     // 每 300 帧读一次常驻内存，交图形层打内存读数行（mtl_mem_stat，低频封顶）。内存看门狗：常驻超过上限就报红自行退出——只在 Mac 宿主上缺省开（24 GB：宿主内存失控
@@ -2882,6 +3283,11 @@ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // 缺省（Mac�
 // Per-frame ring for the long-frame log (GPU time only arrives 8 frames late, so store first and judge later)
 #define LFN 16
 typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms; unsigned pso, lib, up, rup; int ls; } lf_rec;   // ls：这一帧出图时读取画面是否盖着 | ls: whether the loading screen was covering the picture when this frame was presented
+#if defined(GAME_ACNH)
+#include "fps_overlay.h"   // hitch_info: every long frame on the corner panel (shared fps_overlay.c; as games/odyssey)
+extern void hitch_overlay_note(const hitch_info *h, uint64_t now_ns) __attribute__((weak));
+#elif defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 #include "fps_overlay.h"   // hitch_info: every long frame on the corner panel (shared fps_overlay.c; as games/totk)
 extern void hitch_overlay_note(const hitch_info *h, uint64_t now_ns) __attribute__((weak));
@@ -2891,7 +3297,11 @@ extern void hitch_overlay_note(const hitch_info *h, uint64_t now_ns) __attribute
 extern void hitch_overlay_note(const hitch_info *h, uint64_t now_ns) __attribute__((weak));
 #endif
 #endif
+#endif
 static lf_rec g_lf[LFN];
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+__attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[长帧] %s", what); DM_SP_EVENT("long-frame", "%{public}s", what);   /* public: Instruments shows the text instead of <private> */ }   // 缺省（图形单测）；宿主 diag.c 的强定义补上场景上下文并写 perf.txt | Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[长帧] %s", what); DM_SP_EVENT("long-frame", "%{public}s", what);   /* public: Instruments shows the text instead of <private> */ }   // 缺省（图形单测）；宿主 diag.c 的强定义补上场景上下文并写 perf.txt | Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
 #else
@@ -2899,6 +3309,7 @@ __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[长帧] %
 __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[长帧] %s", what); DM_SP_EVENT("long-frame", "%{public}s", what);   /* public: Instruments shows the text instead of <private> */ }   // 缺省（图形单测）；宿主 diag.c 的强定义补上场景上下文并写 perf.txt | Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
 #else
 __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[长帧] %s", what); }   // 缺省（图形单测）；宿主 diag.c 的强定义补上场景上下文并写 perf.txt | Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
+#endif
 #endif
 #endif
 extern void mtl_create_ns(uint64_t *lib_ns, uint64_t *pso_ns); extern uint64_t mtl_upload_bytes(void); extern void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);
@@ -2931,6 +3342,10 @@ static void tsummary(uint64_t frame) {
       for (unsigned i = 0; i < n; i++) { double x = g_pres_iv[i]; if (x < 0) { drop++; discard++; } else if (x > 0) { v[k++] = x; drop += x > 25.0; } }
       task_vm_info_data_t vi; mach_msg_type_number_t vc = TASK_VM_INFO_COUNT; double fp = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &vc) == KERN_SUCCESS ? vi.phys_footprint / 1048576.0 : -1;
       double br = dm_brightness_now();   // footprint / 亮度随上屏行带出：不依赖拍入口观测门（营地局也有） | footprint / brightness are carried on the on-screen present row: does not depend on the tick-entry observation gate (camp runs have it too)
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+      if (k) { qsort(v, k, sizeof *v, dcmp); uint64_t dm_mtl_l3_sample(uint32_t tick);   // Metal 已分配 = MTLDevice.currentAllocatedSize (0p) | Metal allocated (0p)
+               LOG("[nvn] 上屏 至帧 %llu：%u 帧，掉帧 %u（丢弃 %u），p99 %.2f ms；footprint %.0f MiB，Metal 已分配 %llu MiB；亮度 %.2f；温控 %d", frame, k + discard, drop, discard, v[(k * 99) / 100 < k ? (k * 99) / 100 : k - 1], fp, (unsigned long long)(dm_mtl_l3_sample(0) >> 20), br, dm_thermal_now()); }
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
       if (k) { qsort(v, k, sizeof *v, dcmp); uint64_t dm_mtl_l3_sample(uint32_t tick);   // Metal 已分配 = MTLDevice.currentAllocatedSize (0p) | Metal allocated (0p)
                LOG("[nvn] 上屏 至帧 %llu：%u 帧，掉帧 %u（丢弃 %u），p99 %.2f ms；footprint %.0f MiB，Metal 已分配 %llu MiB；亮度 %.2f；温控 %d", frame, k + discard, drop, discard, v[(k * 99) / 100 < k ? (k * 99) / 100 : k - 1], fp, (unsigned long long)(dm_mtl_l3_sample(0) >> 20), br, dm_thermal_now()); }
@@ -2940,6 +3355,7 @@ static void tsummary(uint64_t frame) {
                LOG("[nvn] 上屏 至帧 %llu：%u 帧，掉帧 %u（丢弃 %u），p99 %.2f ms；footprint %.0f MiB，Metal 已分配 %llu MiB；亮度 %.2f；温控 %d", frame, k + discard, drop, discard, v[(k * 99) / 100 < k ? (k * 99) / 100 : k - 1], fp, (unsigned long long)(dm_mtl_l3_sample(0) >> 20), br, dm_thermal_now()); }
 #else
       if (k) { qsort(v, k, sizeof *v, dcmp); LOG("[nvn] 上屏 至帧 %llu：%u 帧，掉帧 %u（丢弃 %u），p99 %.2f ms；footprint %.0f MiB；亮度 %.2f；温控 %d", frame, k + discard, drop, discard, v[(k * 99) / 100 < k ? (k * 99) / 100 : k - 1], fp, br, dm_thermal_now()); }
+#endif
 #endif
 #endif
       g_presn = 0; }
@@ -3068,6 +3484,12 @@ void set_time_constraint_comp_x(uint64_t period_ns, uint64_t comp_ns) {
     LOG("[nvn] 翻译线程时间约束策略（周期 %.3f ms、计算 %.3f ms）%s", period_ns / 1e6, comp_ns / 1e6, kr == KERN_SUCCESS ? "已设" : "设置失败");
 }
 static int rt_comp_fixed_ms(void) { static int v = -2; if (v == -2) { const char *e = getenv("DM_RT_COMP"); v = e && *e && strcmp(e, "auto") ? atoi(e) : -1; } return v; }   // −1 = auto
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+/* The fixed value; in auto mode the computation declared so far, and auto's starting value of 2 ms only the first time
+   (upstream c5d8671, from nxnative 04ea8f8: resetting to 2 ms at each period change under-declared the thread until the
+   next p90 window and moved the game to the efficiency cores). */
+static void set_time_constraint(uint64_t period_ns) { int f = rt_comp_fixed_ms(); set_time_constraint_comp(period_ns, f > 0 ? (uint64_t)f * 1000000ull : g_rt_comp_ms > 0 ? (uint64_t)(g_rt_comp_ms * 1e6) : 2000000ull); }   // 首次：固定值，或 auto 的起始值 2 ms | first time: the fixed value, or auto's starting value of 2 ms
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 /* The fixed value; in auto mode the computation declared so far, and auto's starting value of 2 ms only the first time
    (upstream c5d8671, from nxnative 04ea8f8: resetting to 2 ms at each period change under-declared the thread until the
@@ -3081,6 +3503,7 @@ static void set_time_constraint(uint64_t period_ns) { int f = rt_comp_fixed_ms()
 static void set_time_constraint(uint64_t period_ns) { int f = rt_comp_fixed_ms(); set_time_constraint_comp(period_ns, f > 0 ? (uint64_t)f * 1000000ull : g_rt_comp_ms > 0 ? (uint64_t)(g_rt_comp_ms * 1e6) : 2000000ull); }   // 首次：固定值，或 auto 的起始值 2 ms | first time: the fixed value, or auto's starting value of 2 ms
 #else
 static void set_time_constraint(uint64_t period_ns) { int f = rt_comp_fixed_ms(); set_time_constraint_comp(period_ns, f > 0 ? (uint64_t)f * 1000000ull : 2000000ull); }   // 首次：固定值，或 auto 的起始值 2 ms | first time: the fixed value, or auto's starting value of 2 ms
+#endif
 #endif
 #endif
 // 每帧在取图处调：记本线程自上次以来的 CPU 时间；auto 模式下按 p90 重新声明
@@ -3122,6 +3545,31 @@ static int uncapped_cap(int scr) {
     return v < 30 ? 30 : v > UNCAPPED_HZ ? UNCAPPED_HZ : v;
 }
 void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; }
+#if defined(GAME_ACNH)
+/* Animal Crossing: a fixed rate (DM_PRESENT_HZ 60, runtime/system_services.c; 120 with the 120 FPS option) on a screen whose
+   rate is not a whole multiple of it, the user's 100 Hz. The display link cannot tick at 60 Hz there: it ticked 50 times a
+   second and the game, waiting for each tick, ran at 50 fps (acnh-winres fps3, 2026-12-09: "上屏节奏 … 显示器 100 Hz：间隔
+   p50 20.00 / p95 20.00", 49.3 fps with the GPU at 2.5 ms a frame). As Mario Kart 8 Deluxe's copy (games/mk8dx, same day):
+   the game is paced by our own clock at exactly its rate, as on the Switch (nvnWindowAcquireTexture sleeps to the pacer's
+   slot), and the link runs at the screen's own rate (nvn_mtl.m link_range), so each finished frame goes up at the next
+   refresh (60 fps on 100 Hz: 2, 2, 1 refreshes). 60 and 120 Hz screens keep the link pacing; frame interpolation and
+   uncapped keep theirs. flag own_clock 0 turns it off (the link paces again). */
+static _Atomic int g_own_clock_flag = 1;
+void nvn_set_own_clock(int on) { atomic_store(&g_own_clock_flag, on != 0); LOG("[flag] own_clock = %d", on != 0); }
+int nvn_screen_own_clock(void) {
+    int scr = mtl_display_hz(), paced = g_paced_hz;
+    int on = atomic_load(&g_own_clock_flag) && mfx_enabled() == MFX_OFF && !g_uncapped && !g_display_mode
+             && paced > 0 && scr > 0 && scr % paced != 0;
+    static _Atomic int was = -1;
+    int before = atomic_exchange(&was, on);
+    if (before != on && on)
+        LOG("[nvn] 显示器 %d Hz 不是游戏速率 %d Hz 的整数倍：游戏按自己的时钟出帧，显示节拍按显示器的刷新率开，每帧做完在下一次刷新上屏", scr, paced);
+    else if (before != on && before == 1)
+        LOG("[nvn] 游戏又跟着显示节拍出帧（显示器 %d Hz，游戏速率 %d Hz）", scr, paced);
+    return on;
+}
+#elif defined(GAME_KIRBY)
+#else
 #if defined(GAME_ODYSSEY)
 /* The game's rate follows the window's screen only when nothing fixed it: no DM_PRESENT_HZ (Odyssey sets 60,
    runtime/system_services.c) and real-time pacing on. The display link range and the cadence window read
@@ -3183,7 +3631,11 @@ static void present_follow_display(void) {
 }
 #endif
 #endif
+#endif
 static void present_cfg(const win_t *o) {
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    if (g_hz >= 0) return;
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     if (g_hz >= 0) { if (g_hz_follows) present_follow_display(); return; }
 #else
@@ -3193,12 +3645,18 @@ static void present_cfg(const win_t *o) {
     if (g_hz >= 0) return;
 #endif
 #endif
+#endif
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。
     // With a window the default is still display interval mode; without a window the default is game mode. Environment variables can override the fixed 60 Hz.
     int scr = mtl_display_hz();
     const char *e = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int realtime = !(rt && !strcmp(rt, "0"));
     g_hz = g_paced_hz = e ? atoi(e) : (realtime && scr > 0 ? scr : 60);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    { const char *u = getenv("TOTK_UNCAPPED");
+      /* Odyssey has no verified variable-frame-rate patch. Keep the game's own pacing by default. */
+      g_uncapped = !e && realtime && u && !strcmp(u, "1") && g_hz < UNCAPPED_HZ; }
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     g_hz_follows = !e && realtime;
     { const char *u = getenv("TOTK_UNCAPPED");
@@ -3213,6 +3671,7 @@ static void present_cfg(const win_t *o) {
 #else
     { const char *u = getenv("TOTK_UNCAPPED"), *f60 = getenv("TOTK_FPS60");   // the original 30-frame mode needs fixed pacing; MetalFX interpolation suspends it while on (uncapped_now)
       g_uncapped = !e && realtime && !(u && !strcmp(u, "0")) && !(f60 && !strcmp(f60, "0")) && g_hz < UNCAPPED_HZ; }
+#endif
 #endif
 #endif
     if (g_uncapped) { g_hz = uncapped_cap(scr); LOG("[nvn] 不限帧率（TOTK_UNCAPPED，默认开；=0 关）：不等显示器刷新，自己的时钟上限 %d 帧（TOTK_UNCAPPED_HZ）；显示器 %d Hz 每次刷新显示最新一帧%s", g_hz, scr,
@@ -3233,6 +3692,9 @@ static void present_cfg(const win_t *o) {
     LOG("[nvn] 出图节拍 %d Hz，间隔模式 %s（游戏设的出图间隔 %d；%s）", g_hz, g_display_mode ? "display（每节拍一帧，剪口）" : "game（原版语义）", o->interval,
         e ? "显式指定" : g_uncapped ? "不限帧率" : realtime && scr > 0 ? "跟随显示器" : "固定 60 Hz");
 }
+#if defined(GAME_KIRBY)
+extern int runtime_kirby_min_interval(void) __attribute__((weak_import));   /* runtime/game_patches.c */
+#endif
 static unsigned present_ticks(const win_t *o) {   /* display ticks per game frame */
     present_cfg(o);
     /* TOTK_MFX / key 2: MetalFX makes the frame between two game frames. Half the refresh rate: the game presents every
@@ -3242,12 +3704,27 @@ static unsigned present_ticks(const win_t *o) {   /* display ticks per game fram
     int m = mfx_enabled();
     if (m == MFX_HALF) return 2;
     if (m == MFX_30) { int hz = g_paced_hz > 0 ? g_paced_hz : 60; return (unsigned)(hz >= 45 ? (hz + 15) / 30 : 1); }
+#if defined(GAME_ACNH)
+    unsigned interval = o->interval <= 0 ? 1u : (unsigned)o->interval;
+    if (runtime_present_interval) interval = runtime_present_interval(interval);
+    return g_display_mode || (uncapped_now() && !dm_detclock_enabled() && uncapped_interval_on()) ? 1u : interval;
+#elif defined(GAME_KIRBY)
+    unsigned iv = g_display_mode || (uncapped_now() && !dm_detclock_enabled() && uncapped_interval_on()) || o->interval <= 0 ? 1u : (unsigned)o->interval;
+    /* Kirby's 30 fps setting: every present takes at least two 60 Hz ticks. The game's own 30 fps mode presents its
+       repeated frames after one tick (about 45 presents a second); game speed follows real time either way. */
+    int kmin = runtime_kirby_min_interval ? runtime_kirby_min_interval() : 0;
+    return kmin > 0 && iv < (unsigned)kmin ? (unsigned)kmin : iv;
+#else
     return g_display_mode || (uncapped_now() && !dm_detclock_enabled() && uncapped_interval_on()) || o->interval <= 0 ? 1u : (unsigned)o->interval;
+#endif
 }
 static uint64_t present_period(const win_t *o) {
     unsigned itv = present_ticks(o); int m = mfx_enabled(), hz = g_uncapped && !uncapped_now() ? g_paced_hz : g_hz;
     { static int was = -1; if (was >= 0 && m != was)
         LOG("[nvn] 出图节拍切换：%s", m == MFX_30 ? (mfx_own_clock() ? "补帧 30+30：游戏按自己的时钟每秒 30 帧" : "补帧 30+30：跟随显示器，每秒 30 帧") :
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+                                    m == MFX_HALF ? "补帧 刷新率一半：跟随显示器、每两次刷新一帧" :
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
                                     m == MFX_HALF ? "补帧 60+60：游戏按自己的时钟每秒 60 帧，120 Hz 屏每次刷新一张" :
 #else
@@ -3257,9 +3734,12 @@ static uint64_t present_period(const win_t *o) {
                                     m == MFX_HALF ? "补帧 刷新率一半：跟随显示器、每两次刷新一帧" :
 #endif
 #endif
+#endif
                                     m == MFX_MAX ? (g_uncapped ? "补帧 不限帧：不限帧率，每帧补一帧" : "补帧 不限帧：按游戏的出图间隔，每帧补一帧") :
                                     g_uncapped ? "补帧关：不限帧率" : "补帧关：按游戏的出图间隔"); was = m; }
     if (m == MFX_30) return 1000000000ull / 30;   /* exactly 30 fps, by display ticks or by our own clock */
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     if (m == MFX_HALF) return odyssey_frame_period();   /* 60+60: two ticks of DM_PRESENT_HZ=60 would halve the game speed */
 #else
@@ -3267,11 +3747,15 @@ static uint64_t present_period(const win_t *o) {
     if (m == MFX_HALF) return odyssey_frame_period();   /* 60+60: two ticks of DM_PRESENT_HZ=60 would halve the game speed */
 #endif
 #endif
+#endif
     return hz > 0 ? (uint64_t)itv * 1000000000ull / (uint64_t)hz : 0;
 }
 /* Exercise production policy, including the shrine's interval=2 and the
    legacy 30 FPS path. No sleep, present or GPU allocation is involved. */
 void dm_nvn_probe_present_interval(void) {
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    int saved_hz = g_hz, saved_display = g_display_mode, saved_uncapped = g_uncapped;
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     int saved_hz = g_hz, saved_display = g_display_mode, saved_uncapped = g_uncapped, saved_follows = g_hz_follows;
 #else
@@ -3281,8 +3765,11 @@ void dm_nvn_probe_present_interval(void) {
     int saved_hz = g_hz, saved_display = g_display_mode, saved_uncapped = g_uncapped;
 #endif
 #endif
+#endif
     int saved_flag = atomic_load(&g_uncapped_interval), checked = 0;
     const char *neg = getenv("TOTK_PROBE_NEGATIVE");
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     g_hz_follows = 0;   // the cases below set the rate themselves
 #else
@@ -3290,16 +3777,109 @@ void dm_nvn_probe_present_interval(void) {
     g_hz_follows = 0;   // the cases below set the rate themselves
 #endif
 #endif
+#endif
     for (int hz = 60; hz <= 120; hz += 60) for (int uncapped = 0; uncapped < 2; uncapped++)
     for (int display = 0; display < 2; display++) for (int on = 0; on < 2; on++)
     for (int interval = -1; interval <= 3; interval++) {
         win_t w = {.interval = interval}; g_hz = hz; g_display_mode = display; g_uncapped = uncapped;
         atomic_store(&g_uncapped_interval, neg && atoi(neg) == 11 ? 0 : on);
+#if defined(GAME_ACNH)
+        unsigned base_interval = interval <= 0 ? 1u : (unsigned)interval;
+        if (runtime_present_interval) base_interval = runtime_present_interval(base_interval);
+        unsigned expected = display || (uncapped && on && !dm_detclock_enabled()) ? 1u : base_interval;
+#else
         unsigned expected = display || (uncapped && on && !dm_detclock_enabled()) || interval <= 0 ? 1u : (unsigned)interval;
+#endif
         if (present_ticks(&w) != expected || present_period(&w) != (uint64_t)expected * 1000000000ull / hz)
             die("present interval probe: effective pacing differs from expected");
         checked++;
     }
+#if defined(GAME_ACNH)
+    /* Frame interpolation modes (key 2 / flag mfx_interp, taken over at the frame boundary). Half the refresh rate: two
+       display ticks per game frame at the display rate, also when the uncapped mode is configured (suspended). 30+30:
+       exactly 1/30 s, by display ticks where the rate is a multiple of 30 and by our own clock otherwise (100 Hz).
+       Uncapped interpolation: the same pacing as without interpolation. Negative control 20: the request is never taken
+       over, so the uncapped pacing stays and the half-rate check fails. */
+    extern void mfx_set(int mode); extern int mfx_latch(void);
+    int saved_paced = g_paced_hz, saved_mfx = mfx_enabled();
+    mfx_set(MFX_HALF); if (!(neg && atoi(neg) == 20)) mfx_latch();
+    for (int uncapped = 0; uncapped < 2; uncapped++) for (int interval = -1; interval <= 3; interval++) {
+        win_t w = {.interval = interval}; g_paced_hz = 100; g_hz = uncapped ? UNCAPPED_HZ : 100; g_display_mode = 0; g_uncapped = uncapped;
+        if (present_ticks(&w) != 2 || present_period(&w) != 2 * 1000000000ull / 100 || uncapped_now() || mfx_own_clock())
+            die("present interval probe: frame interpolation must pace two display ticks at the display rate");
+        checked++;
+    }
+    /* A fixed 60 Hz rate (DM_PRESENT_HZ) on screens of 60, 100, 120, 144 and 75 Hz: our own clock paces the game on the
+       three that are not a multiple of 60 (nvn_screen_own_clock), its period stays 1/60 s on all five, and flag own_clock
+       0 gives the pacing back to the display link. Negative control 42: the screen is taken as 120 Hz, so the 100 Hz case
+       keeps the link pacing (the 50 fps of acnh-winres fps3, 2026-12-09) and the probe must stop. */
+    { extern void mtl_display_hz_force(int hz);
+      const int screen[] = {60, 100, 120, 144, 75}, own[] = {0, 1, 0, 1, 1}, paced = g_paced_hz, hz0 = g_hz, mfx0 = mfx_enabled();
+      const int flag0 = atomic_load(&g_own_clock_flag), mode0 = g_display_mode, unc0 = g_uncapped;
+      g_display_mode = 0; g_uncapped = 0; mfx_set(MFX_OFF); mfx_latch();
+      for (int off = 0; off < 2; off++) for (int i = 0; i < 5; i++) {
+          win_t w = {.interval = 1}; g_hz = g_paced_hz = 60; atomic_store(&g_own_clock_flag, !off);
+          mtl_display_hz_force(neg && atoi(neg) == 42 ? 120 : screen[i]);
+          if (mfx_enabled() != MFX_OFF || nvn_screen_own_clock() != (own[i] && !off) || present_period(&w) != 1000000000ull / 60)
+              die("present interval probe: a fixed 60 Hz game on a screen that is not a multiple of 60 must keep its 60 Hz step on our own clock");
+          checked++;
+      }
+      atomic_store(&g_own_clock_flag, flag0); mfx_set(mfx0); mfx_latch(); mtl_display_hz_force(0);
+      g_paced_hz = paced; g_hz = hz0; g_display_mode = mode0; g_uncapped = unc0; }
+    mfx_set(MFX_30); mfx_latch();
+    const int rates[] = {60, 100, 120, 144}; const unsigned ticks30[] = {2, 3, 4, 5};
+    for (int r = 0; r < 4; r++) for (int uncapped = 0; uncapped < 2; uncapped++) {
+        win_t w = {.interval = 1}; g_paced_hz = rates[r]; g_hz = uncapped ? UNCAPPED_HZ : rates[r]; g_display_mode = 0; g_uncapped = uncapped;
+        if (present_period(&w) != 1000000000ull / 30 || present_ticks(&w) != ticks30[r] || uncapped_now() || mfx_own_clock() != (rates[r] % 30 != 0))
+            die("present interval probe: 30+30 must pace exactly 30 fps (display ticks at 60 / 120 Hz, our own clock at 100 / 144 Hz)");
+        checked++;
+    }
+    mfx_set(MFX_MAX); mfx_latch();
+    for (int uncapped = 0; uncapped < 2; uncapped++) for (int interval = -1; interval <= 3; interval++) {
+        win_t w = {.interval = interval}; g_paced_hz = 100; g_hz = uncapped ? UNCAPPED_HZ : 100; g_display_mode = 0; g_uncapped = uncapped;
+        atomic_store(&g_uncapped_interval, 0);
+        unsigned expected = interval <= 0 ? 1u : (unsigned)interval;
+        if (present_ticks(&w) != expected || present_period(&w) != (uint64_t)expected * 1000000000ull / (uncapped ? UNCAPPED_HZ : 100) || uncapped_now() != uncapped || mfx_own_clock())
+            die("present interval probe: uncapped interpolation must keep the pacing of the mode without interpolation");
+        checked++;
+    }
+    mfx_set(saved_mfx); mfx_latch();
+    g_hz = saved_hz; g_paced_hz = saved_paced; g_display_mode = saved_display; g_uncapped = saved_uncapped;
+#elif defined(GAME_KIRBY)
+    /* Frame interpolation modes (key 2 / flag mfx_interp, taken over at the frame boundary). Half the refresh rate: two
+       display ticks per game frame at the display rate, also when the uncapped mode is configured (suspended). 30+30:
+       exactly 1/30 s, by display ticks where the rate is a multiple of 30 and by our own clock otherwise (100 Hz).
+       Uncapped interpolation: the same pacing as without interpolation. Negative control 20: the request is never taken
+       over, so the uncapped pacing stays and the half-rate check fails. */
+    extern void mfx_set(int mode); extern int mfx_latch(void);
+    int saved_paced = g_paced_hz, saved_mfx = mfx_enabled();
+    mfx_set(MFX_HALF); if (!(neg && atoi(neg) == 20)) mfx_latch();
+    for (int uncapped = 0; uncapped < 2; uncapped++) for (int interval = -1; interval <= 3; interval++) {
+        win_t w = {.interval = interval}; g_paced_hz = 100; g_hz = uncapped ? UNCAPPED_HZ : 100; g_display_mode = 0; g_uncapped = uncapped;
+        if (present_ticks(&w) != 2 || present_period(&w) != 2 * 1000000000ull / 100 || uncapped_now() || mfx_own_clock())
+            die("present interval probe: frame interpolation must pace two display ticks at the display rate");
+        checked++;
+    }
+    mfx_set(MFX_30); mfx_latch();
+    const int rates[] = {60, 100, 120, 144}; const unsigned ticks30[] = {2, 3, 4, 5};
+    for (int r = 0; r < 4; r++) for (int uncapped = 0; uncapped < 2; uncapped++) {
+        win_t w = {.interval = 1}; g_paced_hz = rates[r]; g_hz = uncapped ? UNCAPPED_HZ : rates[r]; g_display_mode = 0; g_uncapped = uncapped;
+        if (present_period(&w) != 1000000000ull / 30 || present_ticks(&w) != ticks30[r] || uncapped_now() || mfx_own_clock() != (rates[r] % 30 != 0))
+            die("present interval probe: 30+30 must pace exactly 30 fps (display ticks at 60 / 120 Hz, our own clock at 100 / 144 Hz)");
+        checked++;
+    }
+    mfx_set(MFX_MAX); mfx_latch();
+    for (int uncapped = 0; uncapped < 2; uncapped++) for (int interval = -1; interval <= 3; interval++) {
+        win_t w = {.interval = interval}; g_paced_hz = 100; g_hz = uncapped ? UNCAPPED_HZ : 100; g_display_mode = 0; g_uncapped = uncapped;
+        atomic_store(&g_uncapped_interval, 0);
+        unsigned expected = interval <= 0 ? 1u : (unsigned)interval;
+        if (present_ticks(&w) != expected || present_period(&w) != (uint64_t)expected * 1000000000ull / (uncapped ? UNCAPPED_HZ : 100) || uncapped_now() != uncapped || mfx_own_clock())
+            die("present interval probe: uncapped interpolation must keep the pacing of the mode without interpolation");
+        checked++;
+    }
+    mfx_set(saved_mfx); mfx_latch();
+    g_hz = saved_hz; g_paced_hz = saved_paced; g_display_mode = saved_display; g_uncapped = saved_uncapped;
+#else
 #if defined(GAME_ODYSSEY)
     /* The window moves between screens (forced rate; the probe has no window). A rate nothing fixed follows the screen
        at the next present; DM_PRESENT_HZ (Odyssey's 60) keeps it. Negative control 40: the rate never follows. */
@@ -3455,6 +4035,7 @@ void dm_nvn_probe_present_interval(void) {
     g_hz = saved_hz; g_paced_hz = saved_paced; g_display_mode = saved_display; g_uncapped = saved_uncapped;
 #endif
 #endif
+#endif
     atomic_store(&g_uncapped_interval, saved_flag);
     LOG("[present-interval] %d pacing cases passed", checked);
 }
@@ -3468,14 +4049,23 @@ static void present_exec(win_t *o, int idx, double period, const int crop[4], ui
     if (frame) mtl_set_frame(frame);
     gfx_leave();
 }
+#if defined(GAME_KIRBY)
+extern void runtime_kirby_snapshot(uint64_t frame) __attribute__((weak_import));
+NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) { evt_trace("present", w, idx); if (runtime_kirby_snapshot) runtime_kirby_snapshot(g_frame);
+#else
 NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
+#endif
     NVN_BLOCKING();
     (void)q; win_t *o = (win_t *)w; o->presents++;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    DM_SP_EVENT("present", "frame %llu", (unsigned long long)o->presents);   // Odyssey: frame boundaries for Instruments
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     DM_SP_EVENT("present", "frame %llu", (unsigned long long)o->presents);   // Odyssey: frame boundaries for Instruments
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
     DM_SP_EVENT("present", "frame %llu", (unsigned long long)o->presents);   // Odyssey: frame boundaries for Instruments
+#endif
 #endif
 #endif
     totk_tl_frame(o->presents); totk_tl(TL_PRES_IN, (uint64_t)idx, 0);
@@ -3506,6 +4096,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         j.frame = g_frame + 1;   // dump_frame below advances g_frame before mtl_set_frame
         uint64_t no = x_push(&j);
         if (idx >= 0 && idx < 4) { g_xp_win = o; g_xp_job[idx] = no; }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    } else present_exec(o, idx, present_period(o) / 1e9, o->crop, 0);
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     } else present_exec(o, idx, present_period(o) / 1e9, o->crop, 0);
 #else
@@ -3513,6 +4106,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     } else { replay_lock(); present_exec(o, idx, present_period(o) / 1e9, o->crop, 0); replay_unlock(); }
 #else
     } else present_exec(o, idx, present_period(o) / 1e9, o->crop, 0);
+#endif
 #endif
 #endif
     atomic_fetch_add(&g_nvn_ns, now_ns() - t0);
@@ -3589,6 +4183,14 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
           // "Long" is relative to recent conditions: when running steadily at 30 fps (menus / windowless host) or under sustained overload, every frame is > 20 ms; those are not long frames and must not flood the log - a frame has to be 40% above the sliding mean of the last 16 frames to count
           static double ef = 16.7, eg = 8; int lf = r->fr > 20.0 && r->fr > 1.4 * ef, lg = g > 16.7 && g > 1.3 * eg;
           if (r->f == f - 8) { ef += ((r->fr < 3 * ef ? r->fr : 3 * ef) - ef) / 16; eg += ((g < 3 * eg ? g : 3 * eg) - eg) / 16; }
+#if defined(GAME_ACNH)
+          if (r->f == f - 8 && f - 8 > 0 && (lf || lg) && hitch_overlay_note) {   // every long frame on the panel too ("FPS 全信息", as games/odyssey)
+              const lf_rec *pv = &g_lf[(f - 9) % LFN];
+              hitch_info h = {r->t_s, r->fr, r->nv, g, r->make_ms, r->up_ms, r->up_mb, r->pso, r->lib, r->up, r->rup, r->ls || (f >= 9 && pv->f == f - 9 && pv->ls)};
+              hitch_overlay_note(&h, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));   // the panel's clock (nvn_mtl.m shader_overlay_prepare)
+          }
+#elif defined(GAME_KIRBY)
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
           if (r->f == f - 8 && f - 8 > 0 && (lf || lg) && hitch_overlay_note) {   // every long frame on the panel too ("FPS 全信息", as games/totk)
               const lf_rec *pv = &g_lf[(f - 9) % LFN];
@@ -3602,6 +4204,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
               hitch_info h = {r->t_s, r->fr, r->nv, g, r->make_ms, r->up_ms, r->up_mb, r->pso, r->lib, r->up, r->rup, r->ls || (f >= 9 && pv->f == f - 9 && pv->ls)};
               hitch_overlay_note(&h, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));   // the panel's clock (nvn_mtl.m shader_overlay_prepare)
           }
+#endif
 #endif
 #endif
           if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[512];

@@ -27,18 +27,31 @@ enum { MFXUP_OLD = 8, MFXUP_OLD_AFTER = 8, MFXUP_CACHE = 3, MFXUP_BAD = 4, MFXUP
    while the caller keeps its fallback (the game's own upscale, the bilinear present) for those frames, and the last few
    are kept: switching back (key 3, a window going in and out of full screen) is instant. */
 typedef struct { NSUInteger in_w, in_h, out_w, out_h; MTLPixelFormat in_fmt, out_fmt; int mode, own; } cfg_t;   // out_fmt: dst's (own output: invalid)
+#if defined(GAME_KIRBY)
+typedef struct { cfg_t cfg; id<MTL4FXSpatialScaler> sc; id<MTLTexture> out; uint64_t used; } built_t;
+#else
 typedef struct { cfg_t cfg; id<MTL4FXSpatialScaler> sc; id<MTLTexture> out; uint64_t used, adopted; int back_logged; } built_t;   // used: last use (0 never); adopted: when it entered the cache
+#endif
 typedef struct {
     built_t cache[MFXUP_CACHE]; int ncache, cur;   // cur: the cache entry in use, -1 none yet
     struct { cfg_t cfg; uint64_t at_ms; } bad[MFXUP_BAD]; int nbad;   // builds that failed: the caller's own path stays, retried after MFXUP_RETRY_MS
     _Atomic int building;                           // a background build in flight; its result waits in ready
     built_t ready; int has_ready, ready_ok;         // under g_build_mu
     id<MTLFence> fence;
+#if defined(GAME_KIRBY)
+    uint64_t done, refused, waited, tick;
+#else
     uint64_t done, refused, waited, tick, switches;   // switches: the current scaler changed to another cached one
+#endif
     struct { id obj; id<MTLTexture> tex; uint64_t at; } old[MFXUP_OLD]; int nold;
 } ctx_t;
+#if defined(GAME_KIRBY)
+static ctx_t g_c[MFXUP_NCTX] = {{.cur = -1}, {.cur = -1}, {.cur = -1}};
+static const char *g_name[MFXUP_NCTX] = {"scene", "docked", "output"};
+#else
 static ctx_t g_c[MFXUP_NCTX] = {{.cur = -1}, {.cur = -1}, {.cur = -1}, {.cur = -1}};
 static const char *g_name[MFXUP_NCTX] = {"scene", "docked", "output", "vr"};
+#endif
 static id<MTLDevice> g_dev;
 static id<MTL4Compiler> g_comp;
 static id<MTLResidencySet> g_rs;
@@ -52,11 +65,14 @@ int mfxup_enabled(void) {
     int v = atomic_load_explicit(&g_on, memory_order_relaxed);
     if (v < 0) {
         const char *e = getenv("TOTK_MFX_UPSCALE");
+#if defined(GAME_KIRBY)
+#else
         /* Off by default everywhere. The phone renders its scene at 960x540 (game_patches_v143.c render_res,
            game_patches_botw.c patch_phone_render) and the game's own upscale draws it into the 1280x720 canvas, for both
            games (user 2026-10-23: "两个统一", no MetalFX on the iPhone): Tears of the Kingdom's is FSR 1 EASU, Breath of the
            Wild's a bilinear upscale with an FXAA-style edge pass, both one cheap pass. TOTK_MFX_UPSCALE=1 (or key 3 on
            the Mac) lets MetalFX do it. */
+#endif
         v = e ? strcmp(e, "0") != 0 : 0;
         atomic_store(&g_on, v);
         ULOG("MetalFX spatial upscaling (TOTK_MFX_UPSCALE): %s", v ? "on" : "off");
@@ -154,6 +170,92 @@ static void build(int ci, cfg_t cfg, NSUInteger src_usage, NSUInteger dst_usage,
     pthread_mutex_lock(&g_build_mu); g_c[ci].ready = b; g_c[ci].ready_ok = !why; g_c[ci].has_ready = 1; pthread_mutex_unlock(&g_build_mu);
     atomic_store(&g_c[ci].building, 0);
 }
+#if defined(GAME_KIRBY)
+/* Owning thread: take a finished background build into the cache (the least recently used entry other than the current
+   one makes room; its objects wait in the old list until the GPU is done with them). */
+static void adopt(ctx_t *c) {
+    built_t b; int has, ok;
+    pthread_mutex_lock(&g_build_mu); has = c->has_ready; ok = c->ready_ok; b = c->ready; c->ready = (built_t){0}; c->has_ready = 0; pthread_mutex_unlock(&g_build_mu);
+    if (!has) return;
+    if (!ok) { mark_bad(c, b.cfg); return; }
+    int slot = c->ncache;
+    if (slot == MFXUP_CACHE) {
+        slot = -1;
+        for (int i = 0; i < MFXUP_CACHE; i++) if (i != c->cur && (slot < 0 || c->cache[i].used < c->cache[slot].used)) slot = i;
+        old_push(c, c->cache[slot].sc, c->cache[slot].out);
+    } else c->ncache++;
+    c->cache[slot] = b; c->cache[slot].used = 0;
+}
+/* Takes a finished build, then makes the cached scaler for this configuration current if there is one. */
+static int use_cached(int ci, ctx_t *c, const cfg_t *want) {
+    adopt(c);
+    for (int i = 0; i < c->ncache; i++) if (cfg_eq(&c->cache[i].cfg, want)) {
+        if (c->cur >= 0) ULOG("%s: %s %lux%lu -> %lux%lu", g_name[ci], c->cache[i].used ? "back to the kept scaler" : "switched to the scaler just built",
+                              (unsigned long)want->in_w, (unsigned long)want->in_h, (unsigned long)want->out_w, (unsigned long)want->out_h);
+        c->cur = i; c->cache[i].used = ++c->tick; return 1;
+    }
+    return 0;
+}
+/* 1 when the scaler for this configuration is current; otherwise starts building it (in the background) and returns 0. */
+static int ensure(int ci, id<MTLTexture> src, id<MTLTexture> dst, NSUInteger ow, NSUInteger oh, int mode) {
+    ctx_t *c = &g_c[ci]; int own = dst == nil;
+    cfg_t want = {src.width, src.height, ow, oh, src.pixelFormat, own ? MTLPixelFormatInvalid : dst.pixelFormat, mode, own};
+    if (c->cur >= 0 && cfg_eq(&c->cache[c->cur].cfg, &want)) { c->cache[c->cur].used = ++c->tick; return 1; }
+    if (use_cached(ci, c, &want)) return 1;
+    if (g_unavailable || is_bad(c, &want)) return 0;
+    if (!shared_objects(src.device)) { g_unavailable = 1; return 0; }
+    if (!c->fence) c->fence = [g_dev newFence];
+    if (!atomic_exchange(&c->building, 1)) {
+        /* A build that finished after the adopt in use_cached left its result in ready: take it now, or the next build's
+           result would replace it and its own output texture would stay resident for good. It may be the one wanted. */
+        if (use_cached(ci, c, &want)) { atomic_store(&c->building, 0); return 1; }
+        if (is_bad(c, &want)) { atomic_store(&c->building, 0); return 0; }
+        NSUInteger su = src.usage, du = own ? 0 : dst.usage; int ml = !own && dst.storageMode == MTLStorageModeMemoryless;
+        dispatch_async(g_build_q, ^{ build(ci, want, su, du, ml); });
+    }
+    c->waited++;
+    return 0;
+}
+int mfxup_prepare(int ci, id<MTLTexture> src, id<MTLTexture> dst, NSUInteger ow, NSUInteger oh, int mode) {
+    if (ci < 0 || ci >= MFXUP_NCTX || !src) return 0;
+    if (dst) { ow = dst.width; oh = dst.height; }
+    return ensure(ci, src, dst, ow, oh, mode);
+}
+
+id<MTLTexture> mfxup_encode_ex(int ci, id<MTL4CommandBuffer> cb, id<MTLTexture> src, NSUInteger in_w, NSUInteger in_h,
+                               id<MTLTexture> dst, NSUInteger ow, NSUInteger oh, int mode) {
+    if (ci < 0 || ci >= MFXUP_NCTX) return nil;
+    ctx_t *c = &g_c[ci];
+    if (dst) { ow = dst.width; oh = dst.height; }
+    if (!cb || !src || src.textureType != MTLTextureType2D || (dst && dst.textureType != MTLTextureType2D) || !in_w || !in_h ||
+        in_w > src.width || in_h > src.height || !ow || !oh || !ensure(ci, src, dst, ow, oh, mode)) { c->refused++; return nil; }
+    built_t *b = &c->cache[c->cur];
+    id<MTLTexture> out = dst ? dst : b->out;
+    /* MetalFX waits on the fence before reading: signal it after everything before (the producer of src, earlier users of
+       the target). The next replay encoder starts with a queue barrier on all stages, which orders it after MetalFX. */
+    id<MTL4ComputeCommandEncoder> e = [cb computeCommandEncoder];
+    [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    [e updateFence:c->fence afterEncoderStages:MTLStageDispatch];
+    [e endEncoding];
+    b->sc.colorTexture = src; b->sc.outputTexture = out; b->sc.inputContentWidth = in_w; b->sc.inputContentHeight = in_h; b->sc.fence = c->fence;
+    [b->sc encodeToCommandBuffer:cb];
+    c->done++;
+    sweep(c);
+    return out;
+}
+
+id<MTLTexture> mfxup_encode(id<MTL4CommandBuffer> cb, id<MTLTexture> src, NSUInteger out_w, NSUInteger out_h) {
+    return src ? mfxup_encode_ex(MFXUP_SCENE, cb, src, src.width, src.height, nil, out_w, out_h, MTLFXSpatialScalerColorProcessingModeHDR) : nil;
+}
+
+void mfxup_stats(int ci, char *out, size_t n) {
+    if (ci < 0 || ci >= MFXUP_NCTX) { snprintf(out, n, "?"); return; }
+    const ctx_t *c = &g_c[ci];
+    cfg_t z = {0}; const cfg_t *k = c->cur >= 0 ? &c->cache[c->cur].cfg : &z;
+    snprintf(out, n, "MetalFX 空间放大（%s）：%llu 次，未放大 %llu 次（其中等后台建放大器 %llu 次）（%lux%lu → %lux%lu）", g_name[ci], (unsigned long long)c->done,
+             (unsigned long long)c->refused, (unsigned long long)c->waited, (unsigned long)k->in_w, (unsigned long)k->in_h, (unsigned long)k->out_w, (unsigned long)k->out_h);
+}
+#else
 /* Owning thread: take a finished background build into the cache (the least recently used entry other than the current
    one makes room; its objects wait in the old list until the GPU is done with them). An entry counts as used when it
    enters: a build is adopted at a present that wants the other configuration, so with two configurations in turn (frame
@@ -252,3 +354,4 @@ void mfxup_stats(int ci, char *out, size_t n) {
     snprintf(out, n, "MetalFX 空间放大（%s）：%llu 次，未放大 %llu 次（其中等后台建放大器 %llu 次）（%lux%lu → %lux%lu）", g_name[ci], (unsigned long long)c->done,
              (unsigned long long)c->refused, (unsigned long long)c->waited, (unsigned long)k->in_w, (unsigned long)k->in_h, (unsigned long)k->out_w, (unsigned long)k->out_h);
 }
+#endif

@@ -48,6 +48,8 @@ static unsigned user_time(int64_t *out) { if (!out) return R_INVALID; *out = pos
 /* StandardSteadyClock::now() returns the chrono-style time_point: the int64 seconds value only, 0 without a source
    (sdk+0x3d1d88 returns it in x0; returning the 0x18-byte struct made the host write through the caller's stale x8). */
 static int64_t steady_clock_now(void) { return steady_now().value; }
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 /* StandardUserSystemClock::now() (The Witcher 3): the time point in seconds since 1970, as GetCurrentTime gives it. */
 static int64_t user_clock_now(void) { return posix_now(); }
 /* nn::time::Get{Standard,Adjustable}UserSystemClockCurrentTimespec. Once nntimeStartup has run, the SDK's libc reads
@@ -73,6 +75,7 @@ static uint32_t span_between_points(int64_t *out, const SteadyClockTimePoint *a,
     if (memcmp(a->source, b->source, 16)) return 0x2a6u;          /* time: not comparable (different clock sources) */
     *out = b->value - a->value; return 0;
 }
+#endif
 #endif
 
 static void fill_calendar(CalendarTime *c, CalendarAdditionalInfo *info, int64_t posix, int local) {
@@ -122,6 +125,73 @@ static int64_t user_difference(const ClockSnapshot *a, const ClockSnapshot *b) {
     return (b->user.offset - a->user.offset) * 1000000000LL;
 }
 
+#if defined(GAME_ACNH)
+static void adjustable_adjust(void) { }
+static unsigned get_user_clock_context(SystemClockContext *out) {
+    if (!out) return R_INVALID;
+    SteadyClockTimePoint steady = steady_now(); int64_t now = posix_now();
+    *out = (SystemClockContext){now - steady.value, steady};
+    return 0;
+}
+static unsigned get_device_location(char out[0x24]) {
+    if (!out) return R_INVALID;
+    location_name(out);
+    return 0;
+}
+static unsigned load_timezone_rule(void *rule, const char loc[0x24]) {
+    (void)loc;
+    if (!rule) return R_INVALID;
+    memset(rule, 0, 0x4000);
+    return 0;
+}
+static unsigned to_calendar_rule(CalendarTime *c, CalendarAdditionalInfo *info, const int64_t *posix, const void *rule) {
+    (void)rule;
+    return to_calendar(c, info, posix);
+}
+static unsigned steady_time_point(SteadyClockTimePoint *out) {
+    if (!out) return R_INVALID;
+    *out = steady_now();
+    return 0;
+}
+static unsigned elapsed_seconds(int64_t *out, const SteadyClockTimePoint *a, const SteadyClockTimePoint *b) {
+    if (!out || !a || !b) return R_INVALID;
+    if (memcmp(a->source, b->source, 16)) return R_SOURCE_MISMATCH;
+    *out = b->value - a->value;
+    return 0;
+}
+static unsigned char is_valid_date(int y, int m, int d) {
+    if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return 0;
+    return 1;
+}
+static int day_of_week(int y, int m, int d) {
+    struct tm tm = { .tm_year = y - 1900, .tm_mon = m - 1, .tm_mday = d };
+    timegm(&tm);
+    return tm.tm_wday;
+}
+static unsigned char location_equal(const char a[0x24], const char b[0x24]) {
+    return (unsigned char)(!strncmp(a, b, 0x24));
+}
+static int calendar_cmp(const CalendarTime *a, const CalendarTime *b) {
+    if (a->year != b->year) return a->year < b->year ? -1 : 1;
+    if (a->month != b->month) return a->month < b->month ? -1 : 1;
+    if (a->day != b->day) return a->day < b->day ? -1 : 1;
+    if (a->hour != b->hour) return a->hour < b->hour ? -1 : 1;
+    if (a->minute != b->minute) return a->minute < b->minute ? -1 : 1;
+    if (a->second != b->second) return a->second < b->second ? -1 : 1;
+    return 0;
+}
+static unsigned char calendar_le(const CalendarTime *a, const CalendarTime *b) {
+    return (unsigned char)(calendar_cmp(a, b) <= 0);
+}
+static unsigned char calendar_lt(const CalendarTime *a, const CalendarTime *b) {
+    return (unsigned char)(calendar_cmp(a, b) < 0);
+}
+static const char *snapshot_location(const ClockSnapshot *s) {
+    return s ? s->location : "UTC";
+}
+
+#elif defined(GAME_KIRBY)
+#else
 /* Time zone rules (SDK 20, Pokemon Pokopia): the device's location is the Mac's zone, and conversions with a rule use the
    Mac's local time as the rule-less ones do (the rule the game loads stays unused). */
 void hle_signal_system_event(void *event);
@@ -145,12 +215,31 @@ static void clock_task_noop(void *self) { (void)self; }
 static unsigned clock_task_ok(void *self) { (void)self; return 0; }
 static void *clock_task_event_get(void *self) { (void)self; static int bound; if (!bound) { bound = 1; hle_bind_system_event(clock_task_event, 0); hle_signal_system_event(clock_task_event); } return clock_task_event; }
 
+#endif
 void *runtime_time_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
         {"_ZN2nn4time10InitializeEv", initialize}, {"_ZN2nn4time8FinalizeEv", finalize}, {"_ZN2nn4time13IsInitializedEv", is_initialized},
         {"_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
         {"_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
+#if defined(GAME_ACNH)
+        {"_ZN2nn4time25AdjustableUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", user_time},
+        {"_ZN2nn4time25AdjustableUserSystemClock6AdjustEv", adjustable_adjust},
+        {"_ZN2nn4time23StandardUserSystemClock21GetSystemClockContextEPNS0_18SystemClockContextE", get_user_clock_context},
+        {"_ZN2nn4time21GetDeviceLocationNameEPNS0_12LocationNameE", get_device_location},
+        {"_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNameE", load_timezone_rule},
+        {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", to_calendar_rule},
+        {"_ZN2nn4time38GetStandardSteadyClockCurrentTimePointEPNS0_20SteadyClockTimePointE", steady_time_point},
+        {"_ZN2nn4time24GetElapsedSecondsBetweenEPlRKNS0_20SteadyClockTimePointES4_", elapsed_seconds},
+        {"_ZN2nn4time11IsValidDateEiii", is_valid_date},
+        {"_ZN2nn4time12GetDayOfWeekEiii", day_of_week},
+        {"_ZN2nn4timeeqERKNS0_12LocationNameES3_", location_equal},
+        {"_ZN2nn4timeleERKNS0_12CalendarTimeES3_", calendar_le},
+        {"_ZN2nn4timeltERKNS0_12CalendarTimeES3_", calendar_lt},
+        {"_ZNK2nn4time13ClockSnapshot15GetLocationNameEv", snapshot_location},
+#endif
         {"_ZN2nn4time19StandardSteadyClock3nowEv", steady_clock_now},
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
         {"_ZN2nn4time23StandardUserSystemClock3nowEv", user_clock_now},
         {"_ZN2nn4time41GetStandardUserSystemClockCurrentTimespecEP8timespec", user_timespec},
         {"_ZN2nn4time43GetAdjustableUserSystemClockCurrentTimespecEP8timespec", user_timespec},
@@ -158,8 +247,11 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time19StandardSteadyClock19GetCurrentTimePointEPNS0_20SteadyClockTimePointE", steady_time_point},
         {"_ZN2nn4time14GetSpanBetweenEPlRKNS0_20SteadyClockTimePointES4_", span_between_points},
 #endif
+#endif
         {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeE", to_calendar},
         {"_ZN2nn4time19ToCalendarTimeInUtcERKNS0_9PosixTimeE", to_calendar_utc},
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
         {"_ZN2nn4time21GetDeviceLocationNameEPNS0_12LocationNameE", device_location},
         {"_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNameE", load_zone_rule},
         {"_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", to_calendar_rule},
@@ -170,6 +262,7 @@ void *runtime_time_override(const char *name) {
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask9StartTaskEv", clock_task_ok},
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask9GetResultEv", clock_task_ok},
         {"_ZN2nn4time39AsyncEnsureNetworkClockAvailabilityTask14GetFinishEventEv", clock_task_event_get},
+#endif
         {"_ZN2nn4time18ToPosixTimeFromUtcERKNS0_12CalendarTimeE", to_posix_utc},
         {"_ZN2nn4time13ClockSnapshotC1Ev", snapshot_init},
         {"_ZN2nn4time13ClockSnapshot29CreateWithStandardSystemClockEPS1_", snapshot_create},

@@ -1,7 +1,13 @@
+#if defined(GAME_KIRBY)
+/* Native iOS view and VI service adapter: the iPhone counterpart of frontend.m (same exported functions).
+   The app (ios/app/Sources/main.m) owns UIKit: it creates the full-screen Metal view, hands its layer over with
+   runtime_ios_attach_layer, and calls the loader's main on a game thread. No guest frame is synthesized. */
+#else
 /* Shared by the ports built with the Zelda iPhone / iPad app (games/totk/ios/tools/build_port_ipa.py: Animal Crossing,
    Super Mario Odyssey; links in their runtime/). Native iOS view and VI service adapter: the iPhone counterpart of frontend.m (same exported functions).
    The app (ios/app/Sources/main.m) owns UIKit: it creates the full-screen Metal view, hands its layer over with
    runtime_ios_attach_layer, and calls the loader's main on a game thread. No guest frame is synthesized. */
+#endif
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/Metal.h>
@@ -18,6 +24,8 @@ static CADisplayLink *displayLink;
 static pthread_mutex_t vsyncLock=PTHREAD_MUTEX_INITIALIZER;
 static void *vsyncEvents[16];
 static unsigned vsyncCount;
+#if defined(GAME_KIRBY)
+#else
 /* iOS has no gethostuuid: the offline console's per-installation identity (shared/runtime/offline_host.c
    pseudo_device_id, linked by Mario Kart 8 Deluxe), kept in the app's preferences as Tears of the Kingdom's
    runtime/frontend_ios.m keeps it; updating the same bundle preserves it. */
@@ -31,6 +39,7 @@ void runtime_ios_device_uuid(uint8_t out[16]) {
  });
  [identity getUUIDBytes:out];
 }
+#endif
 void hle_bind_system_event(void *,int);
 void hle_signal_system_event(void *);
 void *front_metal_layer(void){return (__bridge void *)metalLayer;}
@@ -101,6 +110,12 @@ void runtime_front_text_test(const char *op,const char *text){(void)text;fprintf
 @end
 static TOTKVsync *vsyncTarget;
 
+#if defined(GAME_KIRBY)
+/* Called on the main thread by the app before the game thread starts. */
+void runtime_ios_attach_layer(CAMetalLayer *layer,UIView *host){
+ bootStartNS=runtime_now_ns();
+ metalLayer=layer;metalLayer.device=MTLCreateSystemDefaultDevice();metalLayer.pixelFormat=MTLPixelFormatBGRA8Unorm;metalLayer.framebufferOnly=NO;
+#else
 /* The drawable for the picture chosen (TOTK_IOS_DRAWABLE_H, default 720; 0 = native pixels): this many pixels tall at the
    view's aspect, so the game picture (1280x720 canvas) lands about 1:1 and the system compositor scales it to the screen
    instead of our GPU. The shared app (games/totk/ios/Sources/main.m) calls it again once the start screen's picture is
@@ -108,16 +123,26 @@ static TOTKVsync *vsyncTarget;
 void runtime_ios_sync_safe_area(UIView *host);
 void runtime_ios_sync_drawable(UIView *host){
  if(!metalLayer||host.bounds.size.width<1||host.bounds.size.height<1)return;
+#endif
  CGFloat s=host.window.screen.nativeScale>0?host.window.screen.nativeScale:UIScreen.mainScreen.nativeScale;
  metalLayer.contentsScale=s;
+#if defined(GAME_KIRBY)
+ /* TOTK_IOS_DRAWABLE_H (default 720; 0 = native pixels): build the drawable this many pixels tall at the view's aspect, so the
+    game picture (1280x720 canvas) lands about 1:1 and the system compositor scales it to the screen instead of our GPU. */
+#endif
  double vw=round(host.bounds.size.width*s),vh=round(host.bounds.size.height*s);
  const char *dh=getenv("TOTK_IOS_DRAWABLE_H");long want=dh?strtol(dh,NULL,10):720;
  /* the 16:9 picture should get about want rows: a screen narrower than 16:9 (an iPad, about 4:3; 2026-10-17) holds it by
     width, so there the drawable is want*16/9 columns wide (1281x890 on a 2360x1640 iPad); an iPhone keeps want rows */
  if(want>0){double h=vw/vh<16.0/9.0?round(want*16.0/9.0*vh/vw):(double)want;if(h<vh){vw=round(vw*h/vh);vh=h;}}
+#if defined(GAME_KIRBY)
+#else
  if(CGSizeEqualToSize(metalLayer.drawableSize,CGSizeMake(vw,vh)))return;
+#endif
  metalLayer.drawableSize=CGSizeMake(vw,vh);
  fprintf(stderr,"[totk] view drawable %.0fx%.0f (screen scale %.1f, TOTK_IOS_DRAWABLE_H=%ld)\n",vw,vh,s,want);
+#if defined(GAME_KIRBY)
+#else
  runtime_aspect_view(vw,vh);   /* full screen: the camera takes the drawable's shape (shared aspect_patch.h) */
  runtime_ios_sync_safe_area(host);
 }
@@ -137,10 +162,15 @@ void runtime_ios_attach_layer(CAMetalLayer *layer,UIView *host){
  bootStartNS=runtime_now_ns();
  metalLayer=layer;metalLayer.device=MTLCreateSystemDefaultDevice();metalLayer.pixelFormat=MTLPixelFormatBGRA8Unorm;metalLayer.framebufferOnly=NO;
  runtime_ios_sync_drawable(host);
+#endif
  bootOverlay=[[UIView alloc] initWithFrame:host.bounds];bootOverlay.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
  bootOverlay.backgroundColor=[UIColor colorWithRed:0.035 green:0.075 blue:0.09 alpha:1];
  CGFloat w=host.bounds.size.width,h=host.bounds.size.height;
+#if defined(GAME_KIRBY)
+ bootStage=[[UILabel alloc] initWithFrame:CGRectMake(0,h/2-50,w,36)];bootStage.text=@(TOTK_UI("正在启动海拉鲁","Starting Hyrule"));bootStage.textColor=UIColor.whiteColor;
+#else
  bootStage=[[UILabel alloc] initWithFrame:CGRectMake(0,h/2-50,w,36)];NSString *game=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]?:@"";bootStage.text=[NSString stringWithFormat:@(TOTK_UI("正在启动%@","Starting %@")),game];   /* the app's own name (shared by the ports) */bootStage.textColor=UIColor.whiteColor;
+#endif
  bootStage.font=[UIFont systemFontOfSize:24 weight:UIFontWeightSemibold];bootStage.textAlignment=NSTextAlignmentCenter;
  bootDetail=[[UILabel alloc] initWithFrame:CGRectMake(0,h/2-8,w,24)];bootDetail.text=@(TOTK_UI("正在准备游戏环境","Preparing the game environment"));bootDetail.textColor=[UIColor colorWithWhite:0.72 alpha:1];
  bootDetail.font=[UIFont systemFontOfSize:14];bootDetail.textAlignment=NSTextAlignmentCenter;
@@ -164,6 +194,8 @@ static void vi_initialize(void){if(!metalLayer)runtime_fail("VI requires the nat
 static uint32_t vi_open(void **out){if(!viReady||!out)return 0xf601;*out=&displayIdentity;return 0;}
 static uint32_t vi_layer(void **out,void *display){if(!out||display!=&displayIdentity)return 0xf601;*out=&layerIdentity;return 0;}
 static uint32_t vi_window(void **out,void *layer){if(!out||layer!=&layerIdentity)return 0xf601;*out=front_metal_layer();return 0;}
+#if defined(GAME_KIRBY)
+#else
 /* As the Mac front ends (frontend.m): the layer's scaling mode is the drawable's own. Mario Kart 8 Deluxe sets it at boot,
    and without this answer the SDK's own read a missing object (iPhone 14, 2026-11-22). */
 static uint32_t vi_scaling_mode(void *layer,int mode){if(layer!=&layerIdentity)return 0xf601;(void)mode;return 0;}
@@ -179,6 +211,7 @@ static void vi_layer_crop(void *layer,int x,int y,int w,int h){
 static void vi_destroy_layer(void *layer){if(layer!=&layerIdentity)runtime_fail("DestroyLayer on an unknown layer");}
 static void vi_close_display(void *display){if(display!=&displayIdentity)runtime_fail("CloseDisplay on an unknown display");}
 static void vi_finalize(void){}
+#endif
 static uint32_t vi_vsync(void *ev,void *display){
  if(!ev||display!=&displayIdentity)return 0xf601;hle_bind_system_event(ev,1);
  pthread_mutex_lock(&vsyncLock);if(vsyncCount>=16)runtime_fail("VI display event limit");vsyncEvents[vsyncCount++]=ev;pthread_mutex_unlock(&vsyncLock);return 0;
@@ -187,10 +220,14 @@ void *runtime_front_override(const char *name){
  static const struct{const char *name;void *fn;} entries[]={
  {"_ZN2nn2vi10InitializeEv",vi_initialize},{"_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE",vi_open},
  {"_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayE",vi_layer},{"_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE",vi_window},
+#if defined(GAME_KIRBY)
+ {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE",vi_vsync}};
+#else
  {"_ZN2nn2vi19SetLayerScalingModeEPNS0_5LayerENS0_11ScalingModeE",vi_scaling_mode},
  {"_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE",vi_vsync},
  {"_ZN2nn2vi11CreateLayerEPPNS0_5LayerEPNS0_7DisplayEii",vi_layer_sized},{"_ZN2nn2vi12SetLayerCropEPNS0_5LayerEiiii",vi_layer_crop},
  {"_ZN2nn2vi12DestroyLayerEPNS0_5LayerE",vi_destroy_layer},{"_ZN2nn2vi12CloseDisplayEPNS0_7DisplayE",vi_close_display},
  {"_ZN2nn2vi8FinalizeEv",vi_finalize}};
+#endif
  for(unsigned i=0;i<sizeof(entries)/sizeof(*entries);i++)if(!strcmp(name,entries[i].name))return entries[i].fn;return NULL;
 }

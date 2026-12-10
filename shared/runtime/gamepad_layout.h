@@ -13,13 +13,24 @@
 
 enum { GAMEPAD_SWITCH_A = 1, GAMEPAD_SWITCH_B = 2, GAMEPAD_SWITCH_X = 4, GAMEPAD_SWITCH_Y = 8 };
 
+#if defined(GAME_KIRBY)
+static inline int gamepad_names_nintendo(const char *text) {   /* case-insensitive: "Nintendo", "Switch", "Joy-Con" */
+    static const char *const words[] = {"nintendo", "switch", "joy-con", "joycon"};
+#else
 static inline int gamepad_names_any(const char *text, const char *const *words, size_t count) {   /* case-insensitive */
+#endif
     if (!text) return 0;
     char lower[128]; size_t n = 0;
     for (; text[n] && n < sizeof lower - 1; n++) lower[n] = (char)tolower((unsigned char)text[n]);
     lower[n] = 0;
+#if defined(GAME_KIRBY)
+    for (size_t i = 0; i < sizeof words / sizeof *words; i++) if (strstr(lower, words[i])) return 1;
+#else
     for (size_t i = 0; i < count; i++) if (strstr(lower, words[i])) return 1;
+#endif
     return 0;
+#if defined(GAME_KIRBY)
+#else
 }
 
 /* "Pro Controller" too: a third-party controller in Switch mode that iPadOS names only that (GameSir Nova Pro, issue #2459)
@@ -33,6 +44,7 @@ static inline int gamepad_names_nintendo(const char *text) {   /* "Nintendo", "S
 static inline int gamepad_names_playstation(const char *text) {   /* "DualSense", "DualShock", "PlayStation" */
     static const char *const words[] = {"dualsense", "dualshock", "playstation"};
     return gamepad_names_any(text, words, sizeof words / sizeof *words);
+#endif
 }
 
 /* 1: map this controller's face buttons by position. category / vendor: GCController productCategory / vendorName. */
@@ -41,6 +53,8 @@ static inline int gamepad_face_by_position(const char *category, const char *ven
     if (e && !strcmp(e, "label")) return 0;
     if (e && !strcmp(e, "position")) return 1;
     return !gamepad_names_nintendo(category) && !gamepad_names_nintendo(vendor);
+#if defined(GAME_KIRBY)
+#else
 }
 
 /* Controller type, in the Mac settings panel (runtime/frontend.m -> runtime/gamepad.m): auto, as gamepad_face_by_position decides
@@ -82,6 +96,7 @@ static inline int gamepad_type_face_by_position(int type, const char *category, 
     if (type == GAMEPAD_TYPE_XBOX || type == GAMEPAD_TYPE_PLAYSTATION) return 1;
     if (type == GAMEPAD_TYPE_SWITCH) return 0;
     return gamepad_face_by_position(category, vendor);
+#endif
 }
 
 /* The physical positions of GameController's buttonA, buttonB, buttonX, buttonY (bits 0 south, 1 east, 2 west, 3 north:
@@ -100,6 +115,8 @@ static inline uint64_t gamepad_face_bits(int bottom, int right, int left, int to
         return (right ? GAMEPAD_SWITCH_A : 0) | (bottom ? GAMEPAD_SWITCH_B : 0) | (top ? GAMEPAD_SWITCH_X : 0) | (left ? GAMEPAD_SWITCH_Y : 0);
     return (bottom ? GAMEPAD_SWITCH_A : 0) | (right ? GAMEPAD_SWITCH_B : 0) | (left ? GAMEPAD_SWITCH_X : 0) | (top ? GAMEPAD_SWITCH_Y : 0);
 }
+#if defined(GAME_KIRBY)
+#else
 
 enum { GAMEPAD_HID_WAIT, GAMEPAD_HID_NATIVE, GAMEPAD_HID_DIRECT };
 
@@ -173,3 +190,4 @@ static inline float gamepad_hid_reach(GamepadHidReach *r, float v) {   /* v in -
     float f = v >= 0 ? v / (r->pos * GAMEPAD_HID_FULL_AT) : v / (r->neg * GAMEPAD_HID_FULL_AT);
     return f > 1 ? 1 : f < -1 ? -1 : f;
 }
+#endif

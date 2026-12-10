@@ -7,6 +7,9 @@ typedef struct { const char *name; uint64_t value, size; unsigned defined, bindi
 typedef struct { uint64_t ret, original; unsigned timer, arg; } Gate;
 typedef struct {
  const char *name, *digest; size_t file_size, size;
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+ uint64_t text_end, ro_off, data_off, patch_off, key_off, init, ctor_flag, init_array, init_size;
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
  uint64_t text_end, ro_off, data_off, key_off, init, ctor_flag, init_array, init_size;
  /* patch_off < 0 when the patch area lies patch_lead bytes before the module (games/dread's layout: a 1.2 GiB .bss puts
@@ -15,6 +18,7 @@ typedef struct {
  int64_t patch_off; uint64_t patch_lead, patch_size, image_size;
 #else
  uint64_t text_end, ro_off, data_off, patch_off, key_off, init, ctor_flag, init_array, init_size;
+#endif
 #endif
  const Symbol *symbols; unsigned nsym; const Reloc *relocs; unsigned nreloc;
  const Gate *gates; unsigned ngate; unsigned *hash, hash_mask;
@@ -26,38 +30,69 @@ void *runtime_symbol(const char *name);
 void *runtime_override(const char *name);
 void runtime_hle_stack_init(uint64_t tsd_offset);
 void runtime_gpu_path_probe(const char *which);
+#if defined(GAME_KIRBY)
+int mtl_pipeline_archive_tool(int argc, char **argv);   // Mac only (nvn_mtl.m): the app's pipeline archive for packaging
+#else
 int mtl_pipeline_archive_tool(int argc, char **argv);   // Mac only (nvn_mtl.m): the device's pipeline archive for packaging
+#endif
 void runtime_audio_probe(void);
 void *runtime_hle_wrap(void *fn);
 void runtime_hle_stack_set(uintptr_t top);
 void *runtime_font_override(const char *name);
 void *runtime_codec_override(const char *name);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+void *runtime_movie_override(const char *name);   /* runtime/movie_host.c: movie::Decoder for VP9 cutscenes */
+#else
 #if defined(GAME_P5R) || defined(GAME_W3)
 void *runtime_movie_override(const char *name);   /* runtime/movie_host.c: movie::Decoder (CRI Mana's VP9 movies) on the host */
 #else
 void *runtime_movie_override(const char *name);   /* runtime/movie_host.c: movie::Decoder for VP9 cutscenes */
 #endif
+#endif
 void *runtime_time_override(const char *name);
 void *runtime_applet_override(const char *name);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+void *runtime_swkbd_override(const char *name);   /* runtime/swkbd_host.c: nn::swkbd text entry with the Mac keyboard */
+#else
 void *runtime_swkbd_override(const char *name);   /* runtime/swkbd_host.c: nn::swkbd text entry with keyboard or controller */
+#endif
 void runtime_swkbd_probe(void);
 void runtime_swkbd_selftest(void);
 void runtime_dump_threads(void);   /* threads.c: every guest thread's wait state and guest return chain (TOTK_INPUT_FILE "threads") */   /* diagnostic "kbtest": show the text entry bar from a thread of its own */
 void runtime_frame_step_pin(double ms);                  /* game_patches.c: pin the real-time frame step (diagnostics), 0 = real time */
 void runtime_frame_step_update(uint64_t now_ns);
+#if defined(GAME_ACNH)
+/* Optional 60 FPS (3.0.1, 3.0.3) and 120 FPS (3.0.3): original 30 by default; choice is saved for the next launch. */
+int runtime_frame_rate_active(void);
+int runtime_frame_rate_available(void);
+int runtime_display_max_hz(void);         /* frontend.m: the fastest refresh rate among the connected screens; 0 = unknown */
+int runtime_frame_rate_offers(int fps);   /* 30 always; 60 / 120 when this build and app carry that rate's data */
+int runtime_frame_rate_choice(void);
+int runtime_frame_rate_locked(void);
+int runtime_frame_rate_choose(int value);
+void runtime_frame_rate_install(Module *module);
+#endif
 void runtime_thread_note_hle(unsigned index);            /* threads.c: the calling guest thread's last host call (hletrace) */
 uint32_t runtime_thread_current_handle(void);            /* threads.c: handle of the calling guest thread, 0 on a host thread */
 void *runtime_hle_wrap_named(void *fn, const char *name);/* hle_stack.c: runtime_hle_wrap with a name for diagnostics */
 void runtime_hle_trace_set(int mode);                    /* hle_stack.c: 1 count host calls, 2 also log the first call of each, 0 stop and print */
 void runtime_hle_describe(unsigned index, char *out, size_t cap);   /* hle_stack.c: readable name of a host-call wrapper */
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+/* Text entry bar in the game window (runtime/frontend.m, Mac): the player types on the keyboard, Return confirms (1, the text
+   as UTF-8 in out), Escape cancels (0). The caller waits; give the virtual core up around it (runtime_core_away). */
+#else
 /* Text entry in the game window (runtime/frontend.m, Mac): controller keyboard and Mac typing, Return confirms (1, the text
    as UTF-8 in out), Escape cancels (0). The caller waits; give the virtual core up around it (runtime_core_away). */
+#endif
 typedef struct { const char *prompt, *initial; int max_units, min_units, secure, digits_only; uint32_t disabled; } RuntimeTextRequest;
 int runtime_front_text_input(const RuntimeTextRequest *req, char *out, size_t out_size);
 void runtime_front_text_test(const char *op, const char *text);   /* diagnostics: "type" text, "enter", "esc" into the open bar */
 int runtime_core_away(void);          /* runtime/threads.c: a guest thread gives its virtual core up around a long host wait */
 void runtime_core_back(int *away);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 void runtime_spin_wait(unsigned module, uint64_t head);   // threads.c: a pass of a gated spin wait (loader.c runtime_dispatch)
+#endif
 void runtime_save_probe(void);
 int runtime_fs_save_busy(void);   /* runtime/fs_host.c: the game is writing save data (window close waits) */
 uint8_t *runtime_module_base(const char *name);   /* runtime/loader.c: "main", "subsdk0", "sdk" (probes) */
@@ -79,7 +114,11 @@ void runtime_fs_probe(void);
 
 void *runtime_observer(const char *name);
 
+#if defined(GAME_ACNH)
+void runtime_startup_checkpoint(uintptr_t caller, const char *boundary);
+#else
 void runtime_startup_checkpoint(uintptr_t caller);
+#endif
 
 uint64_t runtime_now_ns(void);
 uint32_t svc_thread_main_init(void);
@@ -99,59 +138,278 @@ uint64_t runtime_desired_language(void);   /* services.c: the game language as a
 void runtime_front_run(void(*callback)(void));
 void runtime_boot_progress(const char *stage,uint64_t done,uint64_t total);
 void runtime_boot_status(const char *stage,const char *detail);
+#if defined(GAME_ACNH)
+/* Save sync through a folder the player chooses (runtime/cloud_save.m; fs_host.c and runtime/frontend.m call it) */
+#define RUNTIME_SAVE_SYNC_DEFAULTS "org.macnativegames.save-sync"
+void runtime_cloud_save_start(const char *save_dir, const char *profile_dir);
+void runtime_cloud_save_changed(void);
+void runtime_cloud_save_quit(void);   /* the Mac window closes: uploads what is not uploaded yet */
+void runtime_front_notice(const char *title, const char *detail);   /* tell the player (frontend.m / the iPhone shell) */
+#endif
 void runtime_boot_count(const char *stage,uint64_t done,uint64_t total);   /* a boot step counted in items (shader import) */
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+/* True 2K (runtime/game_patches.c, Mac): TOTK_OUTPUT_RES=<w>x<h> sets the game's own output size. runtime_output_res gives it
+   (0 when unset); runtime_output_res_extra_bytes is what the HeapDef overlay (scripts/make_output_res_overlay.py, same formula)
+   adds to the texture heap and to Graphics, and so to the application pool (runtime/services.c). */
+int runtime_output_res(unsigned *w,unsigned *h);
+#else
 int runtime_output_res(unsigned *w,unsigned *h);   /* shared RomFS/service ABI; no separate Odyssey output heap */
+#endif
 uint64_t runtime_output_res_extra_bytes(void);
+#if defined(GAME_ACNH)
+int runtime_output_res_toggle(void);                    /* legacy two-state output size switch */
+int runtime_output_mode_cycle(void);                    /* key 3: MetalFX 2K -> native 2K -> off */
+int runtime_acnh_resolution(void);
+int runtime_display_max_px(unsigned *w, unsigned *h);   /* frontend.m (Mac): the largest screen's pixels; 0 without one */
+int runtime_acnh_canvas_reset(void);   /* game_patches.c: the canvas back to the Resolution row's size (at most the framebuffers') */
+int runtime_acnh_canvas_max(unsigned *w, unsigned *h);   /* game_patches.c: the framebuffers' size (the start's); 0 where the canvas cannot change */
+int runtime_acnh_canvas_set(unsigned w, unsigned h, int message);   /* the canvas while running, at most that size; 0 where it cannot */   /* game_patches.c: the resolution table entry in force (3 = the game's 1920x1080) */
+uintptr_t runtime_guest_heap(void);   /* services.c: the guest heap's start (its size: runtime_guest_committed) */
+void runtime_guest_committed(uint64_t *heap_bytes, uint64_t *alias_mapped);   /* services.c: the heap and alias bytes committed now */
+uint64_t runtime_output_size_current(void);              /* configured canvas: width in low 32 bits, height in high 32 bits */
+#elif defined(GAME_KIRBY)
+int runtime_output_res_toggle(void);                    /* legacy two-state output size switch */
+int runtime_output_mode_cycle(void);                    /* key 3: MetalFX 2K -> native 2K -> off */
+uint64_t runtime_output_size_current(void);              /* configured canvas: width in low 32 bits, height in high 32 bits */
+#else
 uint64_t runtime_render_pool_extra(void);   /* extra bytes for the verified maximum render canvas */
 const char *runtime_picture_name(void);     /* legacy diagnostic name */
 int runtime_output_mode_cycle(void);        /* legacy diagnostic scene cap cycle */
 int runtime_scene_resolution(unsigned *w, unsigned *h);   /* selected scene cap; the canvas remains fixed */
 int runtime_scene_resolution_max(unsigned *w, unsigned *h);
 int runtime_scene_resolution_set(unsigned w, unsigned h);
+#endif
 void runtime_warm_progress(uint64_t done,uint64_t total,uint64_t shaders,uint64_t shader_total,uint64_t pipelines,uint64_t pipeline_total);
 void runtime_warm_done(void);
 void runtime_game_slot_acquire(const char *mode);   /* runtime/game_slot.c: one game at a time */
 void *runtime_front_override(const char *name);
 int runtime_front_focus(void);
+#if defined(GAME_ACNH)
+#elif defined(GAME_KIRBY)
+void runtime_shortcut_help_toggle(void);
+int fps_overlay_toggle_hints(void);   /* key 1: all overlays -> FPS only -> off; returns the new mode (0 off, 1 all, 2 FPS only) */
+#else
 int runtime_aspect_toggle(void);   /* runtime/odyssey_aspect.c: key 4, 16:9 -> fit to the window / display -> 21:9 (or TOTK_ASPECT); 0 where unavailable */
 int runtime_aspect_step(void);     /* key 4's step: 0 16:9, 1 fit to the window, 2 21:9 / TOTK_ASPECT; -1 where unavailable */
 void runtime_settings_toggle(void);   /* key 1 (runtime/input.c): the settings panel opens or closes (frontend.m; nothing on the phone) */
 void fps_overlay_set_hud_mode(int mode);   /* gfx/nvn/fps_overlay.h HUD_MODE_*: the panel's overlay choice */
+#endif
 int fps_overlay_hud_mode(void);
+#if defined(GAME_ACNH)
+int fps_overlay_full_hud(void);
+int runtime_aspect_toggle(void);   /* runtime/aspect_patch.h: key 4, 16:9 <-> ultrawide (Mac, 1.2.1 / 1.4.3); 0 where unavailable */
+#elif defined(GAME_KIRBY)
+void fps_overlay_set_hud_mode(int mode);
+int fps_overlay_value(void);          /* new pictures per second, -1 before the first measurement */
+/* runtime/game_patches.c: Kirby's frame rate (60 / 30) and resolution (dynamic / fixed 1920x1080), switchable while the
+   game runs and kept in the app's preferences; unavailable (0) with KIRBY_FPS60=0. */
+int runtime_kirby_settings_available(void);
+int runtime_kirby_fps(void);
+void runtime_kirby_set_fps(int fps);
+int runtime_kirby_fixed_res(void);
+void runtime_kirby_set_fixed_res(int on);
+int runtime_aspect_toggle(void);   /* runtime/aspect_patch.h: key 4, 16:9 <-> ultrawide (Mac, 1.2.1 / 1.4.3); 0 where unavailable */
+#else
 int fps_overlay_full_hud(void);
 int runtime_aspect_set_ratio(float r);   /* the settings panel (aspect_patch.h; game_patches_botw.c): 16:9, 16:10, 21:9, 32:9 ...; 0 where unavailable */
 float runtime_aspect_ratio(void);        /* the ratio picked (16:9 = the game's own); 0 where the shape cannot be changed */
 float runtime_aspect_start(void);        /* TOTK_ASPECT's ratio, 0 without it (the panel offers it too) */
 void runtime_aspect_view(double w, double h);   /* frontend.m: the window's drawable size, which key 4 follows */
+#endif
 float runtime_aspect_now(void);     /* the ratio in force, 0 = the game's own 16:9 */
+#if defined(GAME_ACNH)
+void runtime_aspect_view(double w, double h);   /* the drawable's size (frontend.m / frontend_ios.m): the phone's screen shape */
+int runtime_aspect_fit(int on);
+void runtime_aspect_changed(float a);   /* game_patches.c: the ratio to the cameras already made (0 = the game's own) */
+float runtime_aspect_ratio(void);        /* aspect_patch.h: the ratio the panel shows (16:9 for the game's own); 0 = the shape cannot change */
+int runtime_aspect_set_ratio(float r);   /* aspect_patch.h: the panel's 画面比例; 0 where not available */
+void runtime_front_resize_px(unsigned w, unsigned h);   /* frontend.m: test command "window <w> <h>", the window's content in pixels */
+void runtime_front_resize_aspect(double ratio);   /* frontend.m: the window takes that shape (not in full screen) */   /* runtime/aspect_patch.h, Mac: 自适应窗口分辨率, the camera takes the window's shape (1) or not (0) */
+#elif defined(GAME_KIRBY)
+#else
 void runtime_front_resize_aspect(double ratio);   /* Mac: resize the window to a selected picture ratio */
+#endif
 int hud_compact(void);   /* gfx/nvn/fps_overlay.c: the overlay lines go to the window's corner panel (TOTK_HUD=corners: in the picture) */
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+int hud_snapshot(int line, char *out, size_t n, int *highlight);   /* line 0..2: FPS, shaders, load; 0 = not published */
+#else
 int hud_snapshot(int line, char *out, size_t n, int *highlight);   /* FPS, shaders, pipelines and load; 0 = not published */
+#endif
 
 void *runtime_account_override(const char *name);
+#if defined(GAME_ACNH)
+void runtime_account_uid(uint64_t out[2]);
+#endif
 
 void runtime_gfx_probe(int negative);
 void runtime_vpool_probe(void);
 
 void runtime_memory_probe(void);
 
+#if defined(GAME_ACNH)
+void runtime_input_key(unsigned code,int down);
+void runtime_input_key_synthetic(unsigned code,int down);   /* scripted input: the fixed test layout (runtime/input.c) */
+void runtime_input_mouse(int button,int down);   /* a mouse button over the game window: 0 left, 1 right, 2 middle, 3-4 side */
+#elif defined(GAME_KIRBY)
+void runtime_input_key(unsigned code,int down);
+#else
 void runtime_input_key(unsigned code,int down);   /* a window key: the player's layout (runtime/keyboard_map.h) */
 void runtime_input_mouse(int button,int down);    /* runtime/gamepad.m, mouse mode: a mouse button through the same layout */
 void runtime_keyboard_capture(int on);   /* iOS only (runtime/gamepad.m, TARGET_OS_IPHONE): a UIKit text field takes the hardware keyboard; it must not also drive the game */
+#endif
 void runtime_input_clear(void);
+#if defined(GAME_ACNH)
+struct KeyMap;
+void runtime_keymap_get(struct KeyMap *out);   /* the keyboard and mouse layout in force (keyboard_map.h) */
+void runtime_keymap_set(const struct KeyMap *map);   /* in force at once, saved in keyboard.txt */
+void runtime_keymap_reset(void);   /* the default, keyboard.txt removed */
+void runtime_settings_toggle(void);   /* key 1 / the controller shortcut: open or close the settings panel (frontend.m) */
+/* The settings panel's files, one word each next to controls.txt (TOTK_CONTROLS): runtime/gamepad.m. A run without
+   TOTK_CONTROLS (a test) neither reads nor writes them. */
+int runtime_setting_word(const char *name, char *word, size_t size);
+void runtime_setting_save(const char *name, const char *word, const char *what);
+void runtime_setting_remove(const char *name);
+#elif defined(GAME_KIRBY)
+#else
 uint64_t runtime_keyboard_buttons(void);   /* runtime/input.c: the Switch buttons the held keys drive now (no lock) */
 struct KeyMap;   /* runtime/keyboard_map.h */
 void runtime_keymap_get(struct KeyMap *out);       /* runtime/input.c: the keyboard and mouse layout in force */
 void runtime_keymap_set(const struct KeyMap *map); /* in force at once, saved in keyboard.txt (the settings panel) */
 void runtime_keymap_reset(void);                   /* the default layout, keyboard.txt removed */
+#endif
 int runtime_handheld_mode(void);   /* TOTK_OPERATION_MODE=handheld (runtime/services.c) */
 void *runtime_input_override(const char *name);
+#if defined(GAME_ACNH)
+void *runtime_by3_override(const char *name);
+void *runtime_applets_override(const char *name);   /* runtime/system_applets.c: parental controls, error applet, eShop, album */   /* runtime/system_services.c: Bayonetta 3 network and system functions */
+#else
 void *runtime_by3_override(const char *name);   /* runtime/system_services.c: Bayonetta 3 network and system functions */
+#endif
 typedef struct { uint64_t buttons; int32_t lx,ly,rx,ry; int connected; } RuntimeGamepadState;
 void runtime_gamepad_start(void);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 void runtime_gamepad_switch_left(void *controller, int x, int y);
 void runtime_gamepad_switch_right(void *controller, int x, int y);
+#endif
 void runtime_gamepad_read(RuntimeGamepadState *out);
+#if defined(GAME_ACNH)
+/* Forget held buttons and sticks: macOS stops delivering controller events (including releases) while the app is in
+   the background, so a button held at focus loss would otherwise stay pressed for the game. */
+void runtime_gamepad_clear(void);
+void runtime_touch_pad_set(const RuntimeGamepadState *state);   /* on-screen touch controls (iOS) */
+/* The iPhone / iPad app's shell (games/totk/ios/Sources, shared with Tears of the Kingdom) */
+void runtime_audio_output_restart(int recreate);   /* audio_mixer.c: start the outputs again after an audio session interruption (iOS) */
+void runtime_keyboard_capture(int on);   /* iOS only (shared gamepad_core.h): a UIKit text field takes the hardware keyboard; it must not also drive the game */
+void runtime_motion_phone(int on);  /* shared motion_fusion.c: the iPhone's own sensor feeds the six-axis device (1) / stops (0) */
+int runtime_phone_fps(void);                /* iOS: 30 (Animal Crossing plays at 30 FPS there; ios_front.m) */
+void runtime_phone_fps_set(int fps);        /* the touch controls' frame-rate button: nothing to switch (ios_front.m) */
+void runtime_settings_page(int page);   /* the Mac settings panel's page; nothing on the phone */
+/* The settings panel (runtime/settings_panel.h) and runtime/gamepad.m: the controller layout (controller_map.h), the
+   controller type (gamepad_layout.h GAMEPAD_TYPE_*), the controller's way to the panel (L3 + R3, or one button), and the
+   controller read by the panel while it owns the input. */
+void runtime_controller_map_get(uint16_t *map, uint8_t *modes);
+void runtime_controller_map_set(const uint16_t *map, const uint8_t *modes);
+void runtime_controller_map_reset(void);
+int runtime_gamepad_type(int *detected);
+int runtime_gamepad_type_set(int type);
+int runtime_gamepad_battery_percent(void);
+int runtime_gamepad_settings_button(void);
+void runtime_gamepad_settings_button_set(int physical);
+void runtime_gamepad_settings_enable(int enabled);
+int runtime_gamepad_settings_requested(void);
+void runtime_gamepad_text_capture(int on);
+void runtime_gamepad_text_read(RuntimeGamepadState *out);
+int runtime_gamepad_battery_left_percent(void);   /* runtime/gamepad.m: a Joy-Con pair's left one, -1 none or unknown (the corner box) */
+int runtime_gamepad_screenshot_button(void);               /* the button held 3 s for a screenshot (controller_map.h), -1 none */
+void runtime_gamepad_screenshot_button_set(int physical); /* the key bindings; saved in controller-screenshot.txt (none: "none"), the touchpad the default */
+/* The controller's capture button (runtime/gamepad.m, as games/odyssey): the Share button of a controller GameController
+   reports, or bit 5 of a Switch controller's 0x30 HID report (a Pro Controller's square button below the D-pad). The hook is
+   called once per press, on the main queue; the window (frontend.m) sets it to save a picture of the game's next frame
+   (runtime/screenshot.h). */
+void runtime_capture_set_hook(void (*hook)(void));
+void runtime_capture_press(void) __attribute__((weak));   /* gamepad.m (weak: probes that link input.c alone): the capture button pressed once (the input file's "capture") */
+void runtime_gamepad_switch_capture(void *controller, int pressed);   /* Switch 0x30 report: 1 while the button is down (any queue) */
+void runtime_gamepad_switch_left(void *controller, int x, int y);    /* gamepad_feedback.m: a Switch controller's sticks from its HID reports */
+void runtime_gamepad_switch_right(void *controller, int x, int y);
+int runtime_gamepad_background_enabled(void);   /* Mac: saved opt-in (controller-background.txt); default off */
+void runtime_gamepad_background_set(int on);    /* main thread: apply and save */
+void runtime_gamepad_focus(int on);             /* Mac window focus, independent of the guest's focus state */
+int runtime_gamepad_game_input(void);   /* any thread: 1 while the game gets the controllers (no capture, nor its release wait) */
+void runtime_gamepad_hid_battery(int left, int percent);   /* runtime/gamepad.m, any thread: a Switch controller's battery read from its HID reports (left: a paired set's left Joy-Con), -1 none */
+/* DSU (cemuhook) motion and input over UDP, as games/totk (runtime/dsu_client.h, included by gamepad.m; the input page's
+   DSU rows, runtime/dsu_settings_rows.h). Off by default. */
+int runtime_dsu_motion_active(void);     /* fresh DSU six-axis samples currently own motion, not just an open socket */
+typedef struct {
+    int enabled, slot, locked;
+    char endpoint[264];
+} RuntimeDSUSettings;
+typedef struct {
+    int connected, sensor;
+    double acc[3], gyro[3];   /* gyro in degrees/second for the settings display */
+    uint32_t buttons;
+    uint8_t axes[4];
+    char error[160];
+} RuntimeDSUStatus;
+void runtime_dsu_settings(RuntimeDSUSettings *out);   /* main queue; environment overrides saved preferences */
+void runtime_dsu_status(RuntimeDSUStatus *out);       /* main queue; passive snapshot */
+int runtime_dsu_apply(const RuntimeDSUSettings *settings); /* 0 applied and saved, -1 invalid, -2 environment locked */
+void runtime_feedback_motion_source_changed(void);   /* gamepad_feedback.m: switch between DSU and native motion without changing rumble */
+/* Controller rumble and motion (opt-in TOTK_RUMBLE=1 / TOTK_GYRO=1): the game's hid side in runtime/hid_feedback.c, the
+   Mac controller's haptics and motion sensors in runtime/gamepad_feedback.m. */
+#define RUNTIME_MOTION_MAX 32
+typedef struct { uint64_t sampling, delta_ns; float acc[3], gyro[3], angle[3], dir[9]; } RuntimeMotionState;   /* G, rev/s, rev, 3 axes */
+int runtime_rumble_enabled(void);
+int runtime_gyro_enabled(void);
+/* The shared settings panel's rumble and gyro switches (shared/runtime/settings_panel.h settings_feedback_row; shared
+   runtime/hid_feedback.c): gyro 0 rumble, 1 motion. In force at once when the game has the device (it got its devices at
+   the start), else from the next launch; saved in rumble.txt / gyro.txt (runtime/feedback_settings.h). TOTK_RUMBLE /
+   TOTK_GYRO or an agent's test session decide first (locked). This panel shows the rumble row only. */
+int runtime_feedback_locked(int gyro);
+int runtime_feedback_present(int gyro);
+int runtime_feedback_choice(int gyro);
+void runtime_feedback_choose(int gyro, int on);
+/* Named by the shared panel's rumble strength and mouse sensitivity rows, which this game does not have (its rumble has no
+   strength setting and its mouse only clicks): declared for the panel's helpers, defined nowhere, so a row that used them
+   would fail to link instead of doing nothing. */
+int runtime_rumble_gain_locked(void);
+float runtime_rumble_gain(void);
+void runtime_rumble_gain_set(float gain);
+int runtime_mouse_sensitivity(void);
+int runtime_mouse_sensitivity_locked(void);
+void runtime_mouse_sensitivity_set(int value);
+void *runtime_hid_feedback_override(const char *name);
+int runtime_hid_feedback_flag(const char *name, int v);   /* "flag rumble|gyro 0|1"; 0 = not one of these names */
+void runtime_hid_feedback_stats(uint64_t *values, uint64_t *motion_reads);
+void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
+int runtime_motion_read(RuntimeMotionState *out, int max);   /* newest first; 0 = no motion now */
+void runtime_motion_start(void);   /* the game (re)started its sensor: angle and direction start over */
+void runtime_motion_feed(const double acc_g[3], const double gyro_rad_s[3], uint64_t now_ns);   /* runtime/motion_fusion.c */
+int runtime_motion_axes(const char *spec);   /* TOTK_GYRO_AXES ("-x,y,-z"): 1 set, 0 unset, -1 malformed */
+void runtime_motion_deadzone_default(double deg_s);   /* when TOTK_GYRO_DEADZONE is unset: 1.2 for HID motion, else 0 */
+void runtime_motion_live(int on);   /* a controller with motion attached (1) / detached (0) */
+#elif defined(GAME_KIRBY)
+/* Forget held buttons and sticks: macOS stops delivering controller events (including releases) while the app is in
+   the background, so a button held at focus loss would otherwise stay pressed for the game. */
+void runtime_gamepad_clear(void);
+void runtime_touch_pad_set(const RuntimeGamepadState *state);   /* on-screen touch controls (iOS) */
+/* Controller rumble and motion (opt-in TOTK_RUMBLE=1 / TOTK_GYRO=1): the game's hid side in runtime/hid_feedback.c, the
+   Mac controller's haptics and motion sensors in runtime/gamepad_feedback.m. */
+#define RUNTIME_MOTION_MAX 32
+typedef struct { uint64_t sampling, delta_ns; float acc[3], gyro[3], angle[3], dir[9]; } RuntimeMotionState;   /* G, rev/s, rev, 3 axes */
+int runtime_rumble_enabled(void);
+int runtime_gyro_enabled(void);
+void *runtime_hid_feedback_override(const char *name);
+int runtime_hid_feedback_flag(const char *name, int v);   /* "flag rumble|gyro 0|1"; 0 = not one of these names */
+void runtime_hid_feedback_stats(uint64_t *values, uint64_t *motion_reads);
+void runtime_rumble_set(unsigned side, float amp_low, float freq_low, float amp_high, float freq_high);   /* side 0 left, 1 right */
+int runtime_motion_read(RuntimeMotionState *out, int max);   /* newest first; 0 = no motion now */
+void runtime_motion_start(void);   /* the game (re)started its sensor: angle and direction start over */
+void runtime_motion_feed(const double acc_g[3], const double gyro_rad_s[3], uint64_t now_ns);   /* runtime/motion_fusion.c */
+int runtime_motion_axes(const char *spec);   /* TOTK_GYRO_AXES ("-x,y,-z"): 1 set, 0 unset, -1 malformed */
+void runtime_motion_deadzone_default(double deg_s);   /* when TOTK_GYRO_DEADZONE is unset: 1.2 for HID motion, else 0 */
+void runtime_motion_live(int on);   /* a controller with motion attached (1) / detached (0) */
+#else
 int runtime_gamepad_set_players(int count);    /* controller support: two only when both physical seats are occupied */
 int runtime_gamepad_second_connected(void);
 void runtime_gamepad_read_player(int player, RuntimeGamepadState *out);
@@ -267,15 +525,22 @@ void runtime_feedback_motion_source_changed(void);   /* switch between DSU and n
 void runtime_motion_phone(int on);  /* the iPhone's own sensor feeds the six-axis device (1) / stops (0) */
 void runtime_motion_mouse(int on);  /* mouse mode (key 7) takes the sensor over (1) / gives it back to the controller (0) */
 void runtime_motion_feed_mouse(const double acc_g[3], const double gyro_rad_s[3], uint64_t now_ns);   /* already in the reference frame */
+#endif
 void runtime_feedback_quiet(void);   /* focus lost: stop rumbling */
 #ifdef __OBJC__
 @class GCController;
 void runtime_feedback_attach(GCController *controller);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 void runtime_feedback_active(void);   /* the app became active: manual-activation controllers need their sensors on again */
+#endif
 void runtime_feedback_detach(GCController *controller);
 #endif
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+#else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
 /* A range wholly inside one module's data or .bss whose 4 KiB pages are all read-write and not locked (memory state
    CodeData, which svcMapMemory accepts as a stack source). */
 int runtime_module_data_rw(uint64_t address,uint64_t size);
+#endif
 #endif

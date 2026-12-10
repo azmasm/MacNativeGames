@@ -53,6 +53,11 @@ static int valid_format(int rate, int channels) {
 static size_t work_size(int rate, int channels, int option) {
     (void)option; if (!valid_format(rate, channels)) return 0;
     return (size_t)opus_decoder_get_size(channels) + 0x1000;   /* host keeps the state; the game's buffer is reserved but unused */
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+}
+static size_t work_size2(int rate, int channels) {
+    return work_size(rate, channels, 0);
+#endif
 }
 static unsigned initialize(void *guest, int rate, int channels, void *work, size_t size, int option) {
     (void)work; (void)option;
@@ -133,6 +138,9 @@ static unsigned decode(void *guest, size_t *consumed, int *samples, int16_t *out
 
 void *runtime_codec_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+        {"_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEii", work_size2},
+#endif
         {"_ZN2nn5codec36GetHardwareOpusDecoderWorkBufferSizeEiii", work_size},
         {"_ZN2nn5codec29InitializeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeEiiPvmi", initialize},
         {"_ZN2nn5codec27FinalizeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeE", finalize},

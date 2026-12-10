@@ -34,11 +34,24 @@ def identity_macros():
 
 
 def game_view(game, path):
-    """The text of path as games/<game> compiles it."""
-    own = [f[2:].split('=')[0] for f in game_define(game) if f.startswith('-D')]
+    """The text of path as games/<game> compiles it (game None: as a game with no branch of its own in it)."""
+    own = [f[2:].split('=')[0] for f in game_define(game) if f.startswith('-D')] if game else []
     others = sorted(identity_macros() - set(own))
     args = ['unifdef'] + [f'-D{m}=1' for m in own] + [f'-U{m}' for m in others] + [str(path)]
     r = subprocess.run(args, capture_output=True, text=True)
     if r.returncode not in (0, 1):
         raise RuntimeError(f'unifdef {path}: {r.stderr.strip()}')
     return r.stdout
+
+
+def game_text(path):
+    """A file's text as it is compiled: a game's file (games/<game>/...) as that game compiles it; a file of shared/ as
+    the games without a branch of their own in it compile it (every game's identity macro undefined); any other as it is."""
+    path = Path(path).absolute()
+    for top, game in ((GAMES, True), (ROOT / 'shared', False)):
+        try:
+            rel = path.relative_to(top)
+        except ValueError:
+            continue
+        return game_view(rel.parts[0] if game else None, path)
+    return path.read_text()

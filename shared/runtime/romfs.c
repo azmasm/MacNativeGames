@@ -4,6 +4,9 @@
 #include "romfs_config.h"
 #include "game_version.h"
 #include "fs_host.h"
+#if defined(GAME_ACNH)
+#include "dlc.h"
+#endif
 #include "romfs_path.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
@@ -227,6 +230,14 @@ void runtime_fs_init(void) {
  need(file_count<1000000&&strings_offset==24+file_count*24&&strings_offset<index_size,"RomFS index layout");
  const char *previous=NULL;
  for(uint64_t i=0;i<file_count;i++){Entry e=entry(i);need(e.offset<=ROMFS_IMAGE_SIZE&&e.size<=ROMFS_IMAGE_SIZE-e.offset,"RomFS file bounds");need(e.name<index_size-strings_offset&&e.len>1&&e.len<=index_size-strings_offset-e.name,"RomFS name bounds");const char *name=entry_name(e);need(name[e.len-1]==0&&strlen(name)==e.len-1&&(!previous||strcmp(previous,name)<0),"RomFS sorted paths");previous=name;}
+#if defined(GAME_ACNH)
+ /* TOTK_ROMFS_DATA: the folder of the image (romfs.bin or its parts) when it is not the index's: the phone keeps it in
+    Documents/GameData (the shared app's main.m, games/totk/ios/tools/install_device.py --game-data), as Tears of the
+    Kingdom's runtime/romfs.c, so a new build of the app carries only the index and installs in minutes. */
+ const char *data=getenv("TOTK_ROMFS_DATA");if(!data||!*data)data=dir;
+ need(snprintf(path,sizeof(path),"%s/romfs.bin",data)<(int)sizeof(path),"RomFS image path");image_fd=open(path,O_RDONLY);
+ if(image_fd<0)open_chunks(data);
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
  /* TOTK_ROMFS_DATA: the folder of the image (romfs.bin or its parts) when it is not the index's: the phone keeps it in
     Documents/GameData (the shared app's main.m, games/totk/ios/tools/install_device.py --game-data), as Tears of the
@@ -247,6 +258,7 @@ void runtime_fs_init(void) {
  if(image_fd<0)open_chunks(dir);
 #endif
 #endif
+#endif
  else need(fstat(image_fd,&st)==0&&(uint64_t)st.st_size==ROMFS_IMAGE_SIZE,"RomFS image size");
  verify_image(image_fd,dir);
  if(!nchunks&&getenv("TOTK_ROMFS_MMAP")&&strcmp(getenv("TOTK_ROMFS_MMAP"),"0")){
@@ -265,9 +277,15 @@ static const char *rom_path(const char *path) {
 static uint64_t lower(const char *name) {uint64_t lo=0,hi=file_count;while(lo<hi){uint64_t m=lo+(hi-lo)/2;if(strcmp(entry_name(entry(m)),name)<0)lo=m+1;else hi=m;}return lo;}
 static unsigned mount_rom(const char *name,void *cache,uint64_t size) {
  (void)cache;(void)size;runtime_fs_init();if(!name||!path_ok(name)||strlen(name)>=sizeof(mount_name)||strchr(name,'/')||strchr(name,':'))return INVALID;
+#if defined(GAME_ACNH)
+ char prefix[40];snprintf(prefix,sizeof prefix,"%s:/",name);if(runtime_dlc_owns(prefix))return 0x402u;
+#endif
  if(*mount_name&&strcmp(name,mount_name))runtime_fail("second RomFS mount not implemented");strcpy(mount_name,name);return 0;
 }
 static unsigned mount_rom_name(const char *name) {return mount_rom(name,NULL,0);}   /* SDK 13 MountRom without a cache buffer (Bayonetta 3) */
+#if defined(GAME_ACNH)
+static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
 #else
@@ -280,6 +298,7 @@ static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=ROMFS_MOUNT_CACHE_SIZE;return 0;}
 #else
 static unsigned cache_size(uint64_t *out) {if(!out)return INVALID;*out=0;return 0;}
+#endif
 #endif
 #endif
 /* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
@@ -361,8 +380,16 @@ void runtime_fs_probe(void) {
  /* Audio stream paths include an extra slash after the mount root. Verify
     actual resource lookup and bytes, while still rejecting path traversal. */
  {
+#if defined(GAME_ACNH)
+  const char *name=NULL;
+  for(uint64_t i=0;i<file_count;i++){Entry e=entry(i);const char *p=entry_name(e);size_t len=strlen(p);
+   if(e.size>=257&&!strncmp(p,"Sound/Resource/Stream/",22)&&len>=5&&!strcmp(p+len-5,".bwav")){name=p;break;}}
+  need(name!=NULL,"ACNH audio sample missing from verified index");
+  char path[4096];uint8_t expected[257],actual[257];uint64_t h,n;
+#else
   const char *name="Sound/Resource/Stream/Dm_OP_0001.bwav";
   char path[256];uint8_t expected[257],actual[257];uint64_t h,n;
+#endif
   snprintf(path,sizeof path,"rom:/%s",name);
   need(!runtime_romfs_open(&h,path,1),"open normal audio path");
   need(!runtime_romfs_read(&n,h,0,expected,sizeof expected)&&n==sizeof expected,"read normal audio path");runtime_romfs_close(h);
@@ -372,7 +399,12 @@ void runtime_fs_probe(void) {
    need(!runtime_romfs_open(&h,path,1),"open normalized audio stream path");
    need(!runtime_romfs_read(&n,h,0,actual,sizeof actual)&&n==sizeof actual&&!memcmp(actual,expected,sizeof actual),"normalized audio stream bytes");runtime_romfs_close(h);
   }
+#if defined(GAME_ACNH)
+  need(snprintf(path,sizeof path,"rom://../%s",name)<(int)sizeof path,"audio traversal probe path");
+  need(runtime_romfs_open(&h,path,1)!=0,"reject traversal after repeated root separator");
+#else
   need(runtime_romfs_open(&h,"rom://../Sound/Resource/Stream/Dm_OP_0001.bwav",1)!=0,"reject traversal after repeated root separator");
+#endif
  }
  for(uint64_t i=0;i<file_count;i+=file_count/64){Entry e=entry(i);char p[4096];need(snprintf(p,sizeof(p),"rom:/%s",entry_name(e))<(int)sizeof(p),"probe path");uint64_t h=0,n=0;int64_t size;need(!runtime_romfs_open(&h,p,1)&&!runtime_romfs_size(&size,h)&&(uint64_t)size==e.size,"probe open/size");need(!runtime_romfs_read(&n,h,0,buffer,sizeof(buffer)),"probe partial read");for(uint64_t j=0;j<n;j++)sum=sum*131+buffer[j];need(!runtime_romfs_read(&n,h,size,buffer,1)&&n==0,"probe EOF");runtime_romfs_close(h);count++;}
  for(size_t k=0;k<noverlay;k++){char p[4096];need(snprintf(p,sizeof(p),"rom:/%s",overlays[k].name)<(int)sizeof(p),"probe overlay path");

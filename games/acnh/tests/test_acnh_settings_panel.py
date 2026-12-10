@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
-from game_build import game_define  # noqa: E402  the game's own macros, as its Makefile passes (unification)
+from game_build import game_define, game_text  # noqa: E402  the game's own macros, as its Makefile passes (unification)
 
 GAME = Path(__file__).resolve().parents[1]
 ROOT = GAME.parents[1]
@@ -66,9 +66,9 @@ class AnimalCrossingSettingsPanel(unittest.TestCase):
                     run = subprocess.run([str(exe)], env=dict(env, TOTK_HUD=layout), capture_output=True, text=True, timeout=60)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                     self.assertIn("pass: settings panel", run.stdout)
-            self.assertEqual((settings / "graphics-overlay.txt").read_text(), "3\n")   # FPS full information
-            self.assertEqual((settings / "graphics-output.txt").read_text(), "1\n")    # MetalFX upscaling
-            self.assertEqual((settings / "frame-rate.txt").read_text(), "60\n")
+            self.assertEqual(game_text((settings / "graphics-overlay.txt")), "3\n")   # FPS full information
+            self.assertEqual(game_text((settings / "graphics-output.txt")), "1\n")    # MetalFX upscaling
+            self.assertEqual(game_text((settings / "frame-rate.txt")), "60\n")
             self.assertTrue((settings / "panel.png").stat().st_size > 0)
             self.assertTrue((settings / "user-page.png").stat().st_size > 0)   # the User page as drawn
             run = subprocess.run([str(exe), "restore"], env=env, capture_output=True, text=True, timeout=60)
@@ -91,7 +91,7 @@ class AnimalCrossingPanelSources(unittest.TestCase):
                 self.assertEqual(link.resolve(), (ROOT / shared).resolve())
 
     def test_pages_and_saves(self):
-        game = (GAME / "runtime/settings_game.h").read_text()
+        game = game_text((GAME / "runtime/settings_game.h"))
         self.assertEqual(sorted(re.findall(r"#define (SETTINGS_HAS_\w+) 1", game)),
                          ["SETTINGS_HAS_BOARD", "SETTINGS_HAS_EFFECTS", "SETTINGS_HAS_SHOTS", "SETTINGS_HAS_USERS"])
         self.assertNotIn("SETTINGS_HAS_CONTRIB", game)   # 2026-12-10: the 着色器贡献 page, as Mario Kart 8 Deluxe's
@@ -101,7 +101,7 @@ class AnimalCrossingPanelSources(unittest.TestCase):
         self.assertEqual((GAME / "runtime/account.c").resolve(), (ROOT / "shared/runtime/account.c").resolve())
         self.assertIn('{KEYMAP_SCREENSHOT,"截图","Screenshot",NULL}', game)
         self.assertIn("v<=HUD_MODE_BARE)fps_overlay_set_hud_mode(v)", game)   # every overlay choice, Bare FPS too (2026-11-18)
-        self.assertIn('#define GAME_INBOX_ID "acnh"', (GFX / "totk_contrib_upload.h").read_text())
+        self.assertIn('#define GAME_INBOX_ID "acnh"', game_text((GFX / "totk_contrib_upload.h")))
 
 
 if __name__ == "__main__":

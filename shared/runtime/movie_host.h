@@ -19,11 +19,18 @@ typedef struct {
     void (*md_set_int32)(void *md, const char *key, int value);
     void (*md_set_rect)(void *md, const char *key, int left, int top, int right, int bottom);
     void (*md_set_string)(void *md, const char *key, const char *value);
+#if defined(GAME_ACNH) || defined(GAME_KIRBY)
+    /* Odyssey H.264 (optional: NULL when the library lacks them): codec-specific data csd-0 / csd-1 from the format */
+    bool (*md_find_buffer)(const void *md, const char *key, void **buf);
+    void *(*buf_data)(const void *buf);
+    size_t (*buf_size)(const void *buf);
+#else
 #if defined(GAME_MK8DX) || defined(GAME_ODYSSEY)
     /* Odyssey H.264 (optional: NULL when the library lacks them): codec-specific data csd-0 / csd-1 from the format */
     bool (*md_find_buffer)(const void *md, const char *key, void **buf);
     void *(*buf_data)(const void *buf);
     size_t (*buf_size)(const void *buf);
+#endif
 #endif
     void *vptr;                           /* vtable for movie::Decoder + 0x10: what the constructor stores at +0 */
     void *orig[20];                       /* original code per entry (MOVIE_* below), for decoders left to the library */

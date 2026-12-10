@@ -12,7 +12,11 @@
 #include <string.h>
 #include "include/totk_ui_lang.h"
 
+#if defined(GAME_KIRBY)
+enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85 (shared fps_overlay.c, 2026-12-05)
+#else
 enum { GLYPH_W = 5, GLYPH_H = 7, ADVANCE = 6, PAD = 2, BOX_ROWS = GLYPH_H + 2 * PAD, MAX_CHARS = 96 };   // the load line with three CPU tiers is 85
+#endif
 static const uint8_t TEXT_BGRA[4] = {120, 255, 80, 255}, BOX_BGRA[4] = {12, 12, 12, 255}, HIGHLIGHT_BGRA[4] = {40, 230, 255, 255};   // green / dark / yellow
 
 typedef struct { char c; uint8_t rows[GLYPH_H]; } Glyph;   /* each row: 5 bits, bit 4 = leftmost pixel */
@@ -37,9 +41,15 @@ static const Glyph FONT[] = {
     {' ', {0, 0, 0, 0, 0, 0, 0}},
 };
 
+#if defined(GAME_KIRBY)
+#else
 /* The settings panel's overlay choice (key 1 opens it, runtime/frontend.m): all, FPS full information, minimal (FPS only)
    or off. */
+#endif
 static _Atomic int g_hud_mode = HUD_MODE_ALL;
+#if defined(GAME_KIRBY)
+int fps_overlay_hud_mode(void) { return atomic_load_explicit(&g_hud_mode, memory_order_relaxed); }
+#else
 /* TOTK_HUD_MODE=<HUD_MODE_*> starts on that mode: the iPhone / iPad's choice (the Settings pane's and Advanced's
    "性能信息" row, games/totk/ios; user 2026-11-20: "进阶 可以选 fps格式 比如 关闭"), as the Mac's graphics-overlay.txt. */
 static pthread_once_t g_hud_once = PTHREAD_ONCE_INIT;
@@ -48,7 +58,17 @@ static void hud_mode_from_env(void) {
     if (e && *e) { long v = strtol(e, &end, 10); if (!*end && v >= HUD_MODE_OFF && v <= HUD_MODE_BARE) atomic_store(&g_hud_mode, (int)v); }
 }
 int fps_overlay_hud_mode(void) { pthread_once(&g_hud_once, hud_mode_from_env); return atomic_load_explicit(&g_hud_mode, memory_order_relaxed); }
+#endif
 int fps_overlay_hints_enabled(void) { return fps_overlay_hud_mode() != HUD_MODE_OFF; }
+#if defined(GAME_KIRBY)
+int fps_overlay_full_hud(void) { return fps_overlay_hud_mode() == HUD_MODE_ALL; }
+void fps_overlay_set_hud_mode(int mode) { if (mode >= HUD_MODE_OFF && mode <= HUD_MODE_MINIMAL) atomic_store(&g_hud_mode, mode); }
+int fps_overlay_toggle_hints(void) {
+    int mode = fps_overlay_hud_mode(), next;
+    do next = mode == HUD_MODE_ALL ? HUD_MODE_MINIMAL : mode == HUD_MODE_MINIMAL ? HUD_MODE_OFF : HUD_MODE_ALL;
+    while (!atomic_compare_exchange_weak(&g_hud_mode, &mode, next));
+    return next;
+#else
 int fps_overlay_full_hud(void) { int m = fps_overlay_hud_mode(); return m == HUD_MODE_ALL || m == HUD_MODE_FULL; }
 void fps_overlay_set_hud_mode(int mode) {
     pthread_once(&g_hud_once, hud_mode_from_env);   // a choice made now is not overwritten by the start's
@@ -62,6 +82,7 @@ int hud_line_shown(int line) {
     case HUD_MODE_MINIMAL: case HUD_MODE_BARE: return line == HUD_FPS;
     default: return 0;
     }
+#endif
 }
 
 int fps_overlay_enabled(void) {
@@ -72,9 +93,13 @@ int fps_overlay_enabled(void) {
 
 int fps_overlay_scale(double view_h) {
     int s = (int)lround(view_h * 0.03 / BOX_ROWS);
+#if defined(GAME_KIRBY)
+    return s < 1 ? 1 : s > FPS_OVERLAY_MAX_SCALE ? FPS_OVERLAY_MAX_SCALE : s;
+#else
     if (s < 1) s = 1;
     if (fps_overlay_hud_mode() == HUD_MODE_BARE) s *= HUD_BARE_SCALE;   // its one line; the raster lowers it to what the texture holds
     return s > FPS_OVERLAY_MAX_SCALE ? FPS_OVERLAY_MAX_SCALE : s;
+#endif
 }
 
 static const Glyph *glyph(char c) {
@@ -170,21 +195,35 @@ void fps_overlay_raster_line(const char *text, int highlight, int scale, uint8_t
 }
 
 void fps_overlay_text(const fps_overlay_info *info, char *text, size_t n) {
+#if defined(GAME_KIRBY)
+    char fps[8], ss[12];
+#else
     char fps[8], ss[12];   // ss: the output resolution, then the internal one in brackets
+#endif
     if (info->fps < 0) snprintf(fps, sizeof fps, "--");
     else snprintf(fps, sizeof fps, "%d", info->fps > 999 ? 999 : info->fps);
     size_text(ss, sizeof ss, info->screen_w, info->screen_h);
     char gen[8] = "";
     if (info->gen > 0 && info->fps >= 0) snprintf(gen, sizeof gen, "+%d", info->gen > 999 ? 999 : info->gen);   // interpolated frames a second (key 2)
+#if defined(GAME_KIRBY)
+#else
     if (fps_overlay_hud_mode() == HUD_MODE_BARE) {   // "极简 FPS": the frame rate and the output resolution, nothing else
         snprintf(text, n, "FPS %s%s  %s", fps, gen, ss);
         return;
     }
     char sc[16] = "";
     if (info->scene_w > 0 && info->scene_h > 0) snprintf(sc, sizeof sc, " (%dx%d)", info->scene_w > 9999 ? 9999 : info->scene_w, info->scene_h > 9999 ? 9999 : info->scene_h);
+#endif
     // MetalFX did the upscale in the last frames (key 3 selects the manual MetalFX mode); 2K: true 2K output.
     // The whole line in the system font, so switching MetalFX does not switch the font.
+#if defined(GAME_KIRBY)
+    static int render = -1; if (render < 0) { const char *e = getenv("BY3_HUD_RENDER"); render = e && !strcmp(e, "1"); }
+    char rs[16] = "";
+    if (render && info->render_w > 0) { size_text(rs, sizeof rs - 3, info->render_w, info->render_h); strcat(rs, " > "); }
+    snprintf(text, n, "FPS %s%s  %s%s%s%s", fps, gen, rs, ss, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big ? "  2K" : "");
+#else
     snprintf(text, n, "FPS %s%s  %s%s%s%s", fps, gen, ss, sc, info->mfx ? TOTK_UI("  MetalFX已开启", "  MetalFX on") : "", info->big == 3 ? "  5K" : info->big == 2 ? "  4K" : info->big ? "  2K" : "");
+#endif
 }
 
 void fps_overlay_raster(const fps_overlay_info *info, int scale, uint8_t *out, int *box_w, int *box_h) {
@@ -205,7 +244,11 @@ int hud_compact(void) {
 }
 
 static pthread_mutex_t g_hud_mu = PTHREAD_MUTEX_INITIALIZER;
+#if defined(GAME_KIRBY)
+static char g_hud_text[HUD_LINES][128];
+#else
 static char g_hud_text[HUD_LINES][HUD_TEXT_MAX];
+#endif
 static int g_hud_hl[HUD_LINES], g_hud_set[HUD_LINES];
 void hud_publish(int line, const char *text, int highlight) {
     if (line < 0 || line >= HUD_LINES) return;
@@ -224,9 +267,17 @@ int hud_snapshot(int line, char *out, size_t n, int *highlight) {
 
 int shader_overlay_enabled(void) {
     static int on = -1;
+#if defined(GAME_KIRBY)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    const int def = 0;   // the phone translates nothing (misses go to shader-requests/)
+#else
+    const int def = 1;
+#endif
+#else
     /* On by default on the iPhone too since it shows the render pipelines (user 2026-10-22: only the FPS was there when the
        game was opened from the home screen); it was off there because the phone translates no shaders. */
     const int def = 1;
+#endif
     if (on < 0) { const char *e = getenv("TOTK_SHADER_OVERLAY"); on = e ? strcmp(e, "0") != 0 : def; }
     return on;
 }
@@ -235,6 +286,9 @@ void shader_overlay_text(char *out, size_t n, uint64_t fresh, int64_t total, uin
     char t[16];
     (void)pipelines;   // user 2026-10-17: the pipeline count is not shown
     if (total < 0) snprintf(t, sizeof t, "--"); else snprintf(t, sizeof t, "%lld", (long long)(total > 999999 ? 999999 : total));
+#if defined(GAME_KIRBY)
+    snprintf(out, n, TOTK_UI("新着色器 %llu / 总计 %s", "New shaders %llu / total %s"), (unsigned long long)(fresh > 99999 ? 99999 : fresh), t);
+#else
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     // The phone translates nothing: "fresh" is the shaders it was missing this run (their draws are skipped until the
     // Mac fills them, ios/tools/fill_shaders.py).
@@ -330,6 +384,7 @@ void misc_overlay_text(char *out, size_t n, uint64_t unlisted, int64_t fill_fail
     char a[16], b[16];
     snprintf(out, n, TOTK_UI("不进清单的 HDR / 宿主管线 %s · 存档填充失败 %s", "HDR / host pipelines (in no list) %s · archive fill failed %s"),
              count_word(a, sizeof a, (int64_t)unlisted), count_word(b, sizeof b, fill_failed));
+#endif
 }
 
 /* A count's rate, re-measured every half second (game presents; interpolated frames shown). stale_s > 0: a gap longer
@@ -350,3 +405,6 @@ void fps_overlay_note(uint64_t ticket, double now_s) { rate_note(&g_game, ticket
 int fps_overlay_value(void) { return atomic_load(&g_game.value); }
 void fps_overlay_note_gen(uint64_t n, double now_s) { rate_note(&g_gen, n, now_s); }
 int fps_overlay_gen_value(void) { return atomic_load(&g_gen.value); }
+#if defined(GAME_KIRBY)
+
+#endif

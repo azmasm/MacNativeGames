@@ -75,12 +75,26 @@ static void bsd_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
 #define NIFM_UNAVAILABLE RESULT(110, 300)
 #define SSL_UNAVAILABLE RESULT(123, 300)
 #define NSA_UNAVAILABLE RESULT(124, 280)
+#if defined(GAME_ACNH)
+#define NSD_UNAVAILABLE RESULT(141, 1)
+#define RES_FAIL 0x2A2u
+#endif
 static void nop(void) {}
 static uint32_t ok(void) { return 0; }
+#if defined(GAME_ACNH)
+static uint32_t fail_res(void) { return RES_FAIL; }
+static uint32_t fail_count(int *count, ...) { if (count) *count = 0; return RES_FAIL; }
+static uint32_t ok_count(int *count, ...) { if (count) *count = 0; return 0; }
+static uint32_t false_out(uint8_t *out, ...) { if (out) *out = 0; return 0; }
+static const void *null_ptr(void) { return NULL; }
+#endif
 static uint8_t network_available(void) { return 0; }
 static uint32_t nifm_unavailable(void) { return NIFM_UNAVAILABLE; }
 static uint32_t ssl_unavailable(void) { return SSL_UNAVAILABLE; }
 static uint32_t nsa_unavailable(void) { return NSA_UNAVAILABLE; }
+#if defined(GAME_ACNH)
+static uint32_t nsd_unavailable(void) { return NSD_UNAVAILABLE; }
+#endif
 static uint32_t empty_delivery_directories(int *count,void *names,int capacity){
     (void)names; (void)capacity;
     if(!count)runtime_fail("delivery-cache directory count pointer");
@@ -116,21 +130,30 @@ static void screenshot_image_orientation(int orientation) {
 static uint32_t pop_open_users(int32_t *count, void *handles, int32_t max) {
     (void)handles; (void)max; if (!count) runtime_fail("PopOpenUsers count pointer"); *count = 0; return 0;
 }
+#if defined(GAME_ACNH)
+#else
 #if defined(GAME_W3)
 static int32_t list_frame_history(void *out, int32_t count, const void *layer) { (void)out; (void)count; (void)layer; return 0; }
 #endif
+#endif
 void *runtime_by3_override(const char *name) {
     static const struct { const char *name; void *fn; } entries[] = {
+#if defined(GAME_ACNH)
+#else
 #if defined(GAME_W3)
         /* The Witcher 3 reads the presented frames' history (nn::vi): none recorded here, as games/xc3 answers. */
         {"_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE", list_frame_history},
 #endif
+#endif
         {"_ZN2nn2oe13MuteRecordingEv", nop}, {"_ZN2nn2oe15UnmuteRecordingEv", nop},
         {"_ZN2nn2oe15EnableRecordingEv", nop}, {"_ZN2nn2oe16DisableRecordingEv", nop},
+#if defined(GAME_ACNH)
+#else
 #if defined(GAME_P5R) || defined(GAME_W3)
         /* Persona 5 Royal: its title and menus turn the capture button off and on; the original sdk+0x36e500 calls through
            the null self controller of this host. The Mac's capture (screenshot.h) does not ask the game. */
         {"_ZN2nn2oe16EnableScreenShotEv", nop}, {"_ZN2nn2oe17DisableScreenShotEv", nop},
+#endif
 #endif
         {"_ZN2nn2oe29SetScreenShotImageOrientationENS_5album16ImageOrientationE", screenshot_image_orientation},
         {"_ZN2nn2oe14ExecuteProgramEiPKvm", execute_program},
@@ -142,8 +165,21 @@ void *runtime_by3_override(const char *name) {
         {"_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", nifm_unavailable},
         {"_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", nifm_unavailable},
         {"_ZN2nn4nifm26GetCurrentPrimaryIpAddressEPNS_6socket6InAddrE", nifm_unavailable},
+#if defined(GAME_ACNH)
+        /* Animal Crossing 3.0.1 (2026-10-29, after the mailbox crash): the rest of its network imports, reached from the
+           online and local-play menus, answer "unavailable" too instead of going to services this host does not run. */
+        {"_ZN2nn4nifm19SetLocalNetworkModeEb", nop},
+        {"_ZN2nn4nifm22GetCurrentIpConfigInfoEP7in_addrS2_S2_S2_S2_", nifm_unavailable},
+        {"_ZN2nn3ssl7Context6CreateENS1_10SslVersionE", ssl_unavailable},
+        {"_ZN2nn3ssl7Context15ImportServerPkiEPmPKcjNS0_17CertificateFormatE", ssl_unavailable},
+        {"_ZN2nn3ssl7Context15ImportClientPkiEPmPKcS4_jj", ssl_unavailable},
+        {"_ZN2nn3ssl7Context9ImportCrlEPmPKcj", ssl_unavailable},
+        {"_ZN2nn3ssl10Connection19SetSessionCacheModeENS1_16SessionCacheModeE", ssl_unavailable},
+        {"_ZN2nn3nsd9ResolveExEPNS0_4FqdnERKS1_", nsd_unavailable},
+#else
 #if defined(GAME_P5R) || defined(GAME_W3)
         {"_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", nifm_unavailable},   /* the older SDKs' in_addr form (Persona 5 Royal) */
+#endif
 #endif
         {"_ZN2nn3ssl10InitializeEv", ok}, {"_ZN2nn3ssl8FinalizeEv", ok},
         {"_ZN2nn3ssl14BuiltInManager22GetBuiltInCertificatesEPPNS0_26BuiltInCertificateInfoBaseEPhjPNS0_15CaCertificateIdEj", ssl_unavailable},
@@ -152,22 +188,104 @@ void *runtime_by3_override(const char *name) {
         {"_ZN2nn7account26GetNetworkServiceAccountIdEPNS0_23NetworkServiceAccountIdERKNS0_10UserHandleE", nsa_unavailable},
         {"_ZN2nn7account37LoadNetworkServiceAccountIdTokenCacheEPmPcmRKNS0_10UserHandleE", nsa_unavailable},
         {"_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE", nsa_unavailable},
+#if defined(GAME_ACNH)
+#else
         {"_ZN2nn7friends12UserPresence10InitializeERKNS_7account3UidE", ok},
+#endif
         {"_ZN2nn7friends10InitializeEv", nop},
+#if defined(GAME_ACNH)
+        {"_ZN2nn7friends12SetAllocatorEPFPvmEPFvS1_mE", nop},
+        {"_ZN2nn7friends28DeclareOpenOnlinePlaySessionERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends29DeclareCloseOnlinePlaySessionERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends13GetFriendListEPiPNS0_6FriendERKNS_7account3UidEiiRKNS0_12FriendFilterE", fail_count},
+        {"_ZN2nn7friends13GetFriendListEPiPNS0_6FriendEiiRKNS0_12FriendFilterE", fail_count},
+        {"_ZN2nn7friends16UpdateFriendInfoEPNS0_6FriendERKNS_7account3UidEPKNS3_23NetworkServiceAccountIdEi", fail_res},
+        {"_ZN2nn7friends16UpdateFriendInfoEPNS0_6FriendEPKNS_7account23NetworkServiceAccountIdEi", fail_res},
+        {"_ZN2nn7friends18GetBlockedUserListEPiPNS_7account23NetworkServiceAccountIdERKNS2_3UidEii", ok_count},
+        {"_ZN2nn7friends18GetBlockedUserListEPiPNS_7account23NetworkServiceAccountIdEii", ok_count},
+        {"_ZN2nn7friends18ShowUserDetailInfoERKNS_7account3UidERKNS1_23NetworkServiceAccountIdERKNS0_15InAppScreenNameESA_", fail_res},
+        {"_ZN2nn7friends25StartSendingFriendRequestERKNS_7account3UidERKNS1_23NetworkServiceAccountIdERKNS0_15InAppScreenNameESA_", fail_res},
+        {"_ZN2nn7friends29GetPlayHistoryRegistrationKeyEPNS0_26PlayHistoryRegistrationKeyERKNS_7account3UidEb", fail_res},
+        {"_ZN2nn7friends14AddPlayHistoryERKNS_7account3UidERKNS0_26PlayHistoryRegistrationKeyERKNS0_15InAppScreenNameESA_", fail_res},
+        {"_ZN2nn7friends14AddPlayHistoryERKNS0_26PlayHistoryRegistrationKeyERKNS0_15InAppScreenNameES6_", fail_res},
+        {"_ZN2nn7friends12UserPresence10InitializeERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends12UserPresence14SetDescriptionEPKc", fail_res},
+        {"_ZN2nn7friends12UserPresence6CommitEv", fail_res},
+        {"_ZN2nn7friends27CheckFriendListAvailabilityEPbRKNS_7account3UidE", false_out},
+        {"_ZN2nn7friends25EnsureFriendListAvailableEPNS0_12AsyncContextERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends14ShowFriendListERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends19ShowBlockedUserListERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends29ShowReceivedFriendRequestListERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends23StartFacedFriendRequestERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends33ShowMethodsOfSendingFriendRequestERKNS_7account3UidE", fail_res},
+        {"_ZN2nn7friends14GetProfileListEPNS0_12AsyncContextEPNS0_7ProfileERKNS_7account3UidEPKNS5_23NetworkServiceAccountIdEi", fail_res},
+#endif
         {"_ZN2nn4bcat10InitializeEv", nop},
+#if defined(GAME_ACNH)
+        {"_ZN2nn4bcat25MountDeliveryCacheStorageEv", fail_res},
+#else
         {"_ZN2nn4bcat25MountDeliveryCacheStorageEv", ok},
+#endif
         {"_ZN2nn4bcat27UnmountDeliveryCacheStorageEv", nop},
         {"_ZN2nn4bcat31EnumerateDeliveryCacheDirectoryEPiPNS0_13DirectoryNameEi", empty_delivery_directories},
+#if defined(GAME_ACNH)
+        {"_ZN2nn4bcat17DeliveryCacheFile4OpenERKNS0_13DirectoryNameERKNS0_8FileNameE", fail_res},
+        {"_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm", fail_res},
+        {"_ZN2nn4bcat17DeliveryCacheFile9GetDigestEv", null_ptr},
+        {"_ZN2nn4bcat21DeliveryCacheProgress6UpdateEv", fail_res},
+        {"_ZN2nn4bcat22DeliveryCacheDirectory4OpenERKNS0_13DirectoryNameE", fail_res},
+        {"_ZN2nn4bcat22DeliveryCacheDirectory4ReadEPiPNS0_27DeliveryCacheDirectoryEntryEi", fail_count},
+        {"_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressE", fail_res},
+        {"_ZN2nn3ldn10InitializeEv", ok},
+        {"_ZN2nn3ldn8FinalizeEv", ok},
+        {"_ZN2nn3ldn8GetStateEv", ok},
+        {"_ZN2nn3ldn11OpenStationEv", fail_res},
+        {"_ZN2nn3ldn12CloseStationEv", ok},
+        {"_ZN2nn3ldn15OpenAccessPointEv", fail_res},
+        {"_ZN2nn3ldn16CloseAccessPointEv", ok},
+        {"_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ok},
+        {"_ZN2nn3nfp10InitializeEv", ok},
+        {"_ZN2nn3nfp8FinalizeEv", ok},
+        {"_ZN2nn3nfp8GetStateEv", ok},
+        {"_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", ok_count},
+        {"_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", ok},
+        {"_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", ok},
+        {"_ZN2nn3nfp14GetDeviceStateERKNS0_12DeviceHandleE", ok},
+        {"_ZN2nn3nfp28AttachAvailabilityChangeEventEPNS_2os15SystemEventTypeE", ok},
+#endif
         {"_ZN2nn4time26StandardNetworkSystemClock3nowEv", network_clock_now},
         {"_ZN2nn3err21ReportMultimediaErrorENS_6ResultERKN5movie25MultimediaTelemetryReportE", nop},
         {"_ZN2nn3nsd24GetEnvironmentIdentifierEPNS0_21EnvironmentIdentifierE", environment_identifier},
         {"_ZN2nn5prepo10InitializeEv", nop},
+#if defined(GAME_ACNH)
+        {"_ZN2nn5prepo28RequestImmediateTransmissionEv", ok},
+        {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", ok},
+        {"_ZN2nn5prepo10PlayReport4SaveEv", ok},
+#endif
         {"_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE", nop},
         {"_ZN2nn7account13PushOpenUsersEv", push_open_users},
         {"_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi", pop_open_users},
     };
     for (size_t i = 0; i < sizeof entries / sizeof *entries; i++) if (!strcmp(name, entries[i].name)) return entries[i].fn;
     return NULL;
+#if defined(GAME_ACNH)
+}
+
+static void dummy_service_handler(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
+    (void)s; (void)rq;
+    uint32_t zero = 0;
+    IPC_OUT(rs, zero);
+}
+
+static void generic_service_creator(IpcSession *s, const IpcRequest *rq, IpcResponse *rs) {
+    (void)s;
+    if (rq->cmd <= 5) {
+        rs->move[rs->nmove++] = runtime_ipc_new_session("service:child", dummy_service_handler, NULL, NULL);
+        return;
+    }
+    uint32_t zero = 0;
+    IPC_OUT(rs, zero);
+#endif
 }
 
 __attribute__((constructor)) static void register_system_services(void) {
@@ -186,6 +304,20 @@ __attribute__((constructor)) static void register_system_services(void) {
        table stops at 1.14. The layer reads only three control-section fields (code length, stage, compute group size)
        and stops on implausible values, so a newer layout would show at once. */
     setenv("DM_NVN_GPU_CODE_MAX_MINOR", "31", 0);
+#if defined(GAME_ACNH)
+    setenv("TOTK_GPU_MIDCLEAR", "1", 0);
+    setenv("TOTK_GPU_ALLOW_SUBMIT", "1", 0);
+    setenv("TOTK_GPU_WIDEN", "1", 0);
+    setenv("TOTK_GPU_BLOCKRT", "1", 0);
+#endif
     runtime_ipc_register("set", settings_handler, NULL, NULL);
     runtime_ipc_register("bsd:u", bsd_handler, NULL, NULL);
+#if defined(GAME_ACNH)
+    runtime_ipc_register("friend:u", generic_service_creator, NULL, NULL);
+    runtime_ipc_register("bcat:u", generic_service_creator, NULL, NULL);
+    runtime_ipc_register("bcat:a", generic_service_creator, NULL, NULL);
+    runtime_ipc_register("bcat:m", generic_service_creator, NULL, NULL);
+    runtime_ipc_register("ldn:u", generic_service_creator, NULL, NULL);
+    runtime_ipc_register("nfp:user", generic_service_creator, NULL, NULL);
+#endif
 }
