@@ -16,8 +16,18 @@ enum { NVN_RB_CBUF = 1, NVN_RB_SAMP, NVN_RB_TEX, NVN_RB_IMG, NVN_RB_TBUF,
        NVN_RB_TEXP, NVN_RB_SAMPP, NVN_RB_GMEM, NVN_RB_GMEML, NVN_RB_GEO };   // GEO: a geometry-as-compute helper buffer, reg 0 vertex_output, 1 geometry_vb_output (the reader's vb_input), 2 geometry_ib_output, 3 vb_info, 4 trb_data (nvn_geometry_rt.inc)   // GMEM / GMEML (NVN2): the memory pool table and the write log of global memory reached through an address the shader loaded from memory (nvn_mtl.m gmem_map_gpu, gml_take)   // SBUFU（TOTK）：存储缓冲地址由着色器自己从用户 uniform 槽 reg 的偏移 off 处读出 | SBUFU (TOTK): the storage buffer address is loaded by the shader from byte offset off of user uniform slot reg   // UBOP：计算阶段 uniform 槽 r 的设备指针（Maxwell 计算阶段经 c0 地址表 + 全局内存读 uniform）   // SAMPT：采样器取自贴图槽 r 的合并句柄（高位 = 采样器号）   // 绑定种类（json 的 type）；IMG = 可写贴图（D3D u_r，NVN 图像槽 r）；TBUF = 类型化缓冲（D3D t_r Buffer<T>，NVN 贴图槽 r 的缓冲贴图） | UBOP: device pointer of compute-stage uniform slot r (the Maxwell compute stage reads uniforms via the c0 address table + global memory)   // SAMPT: the sampler is taken from the combined handle of texture slot r (high bits = sampler ID)   // Binding kind (type in the json); IMG = writable texture (D3D u_r, NVN image slot r); TBUF = typed buffer (D3D t_r Buffer<T>, buffer texture in NVN texture slot r)
 enum { NVN_DPF_FLOAT = 0, NVN_DPF_UINT, NVN_DPF_SINT, NVN_DPF_DEPTH };            // 哑贴图像素类（由 msl_type 定） | Dummy texture pixel class (determined by msl_type)
 enum { NVN_CT_FLOAT = 0, NVN_CT_UINT, NVN_CT_INT };                               // 顶点输入分量类型 | Vertex input component type
+#if defined(GAME_FEFW)
+#define NVN_REFL_MAXB 128   /* Fortune's Weave: 164 fragment shaders carry 65..69 bindings */
+#else
 #define NVN_REFL_MAXB 64
+#endif
 #define NVN_REFL_MAXV 32
+#if defined(GAME_FEFW)
+/* Argument-buffer slots a shader may span: array<T, N> [[id(X)]] occupies X..X+N-1, and Fortune's Weave's
+   3D fragment shaders end at argument id 214 (246 slots). encode_args and the tex-slot cache size by this;
+   shader_load refuses a shader whose span exceeds it. */
+#define NVN_ARGS_MAX 512
+#endif
 
 typedef struct {
     uint8_t kind, rw;        // rw：存储缓冲 access 为 read_write / write / device | rw: storage buffer access is read_write / write / device
@@ -26,6 +36,13 @@ typedef struct {
     uint64_t pool_sources; // proven read-only storage sources; zero requires full preparation
     uint16_t off;            // SBUFU：uniform 块内的指针字节偏移 | SBUFU: byte offset of the pointer inside the uniform block
     uint8_t fetch;           // TEX：着色器按整数像素坐标读它（MSL `.read(`，nvn_mtl.m refl_mark_fetches） | TEX: the shader reads it by integer texel coordinates (MSL `.read(`)
+#if defined(GAME_FEFW)
+    uint8_t elems;           // array<T, N> [[id(aid)]]：元素数（载入时由 MSL 扫出，nvn_mtl.m msl_arg_array_elems；0 = 标量）。元素 k 占参数 aid+k、槽 reg+k | array<T, N> [[id(aid)]]: element count (scanned from the MSL at load, nvn_mtl.m msl_arg_array_elems; 0 = scalar). Element k occupies argument aid+k and slot reg+k
+    uint8_t bank;            // TEX/SAMPT（Fortune's Weave）：msl_name 里的用户 uniform 银行（fp_t2d_cb6_0 → 6）。bank ≥ 4 时句柄在该 uniform 块的 8*reg 字节处
+                             // （游戏自己的句柄表绑成普通 constant buffer，贴图池描述符内存全零已实证），回退才是 BindTexture 的 S.tex[reg]
+                             // TEX/SAMPT (Fortune's Weave): the user uniform bank encoded in the msl_name (fp_t2d_cb6_0 → 6). bank ≥ 4: the handle lives at byte 8*reg of that uniform
+                             // block (the game's own handle table bound as a plain constant buffer; the pool descriptor memory is all zero, measured), with S.tex[reg] the BindTexture fallback
+#endif
     uint16_t rd;             // CBUF / UBOP（TOTK）：着色器从绑定起点最多读到的字节（载入时由 MSL 扫出，nvn_mtl.m msl_read_extents）；0 = 未知或有计算下标，按整段 | CBUF / UBOP (TOTK): bytes from the bound start the shader can read (scanned from the MSL at load, nvn_mtl.m msl_read_extents); 0 = unknown or a computed index: the whole bound range
 } nvn_rbind;
 typedef struct {
@@ -41,7 +58,11 @@ typedef struct {
     // 片元——可能丢弃、写 sample_mask、写出的颜色号位图
     // For the fully-covering-first-draw proof (dmsh_build.py raster_facts; missing field = not provable): vertex - position xyz taken as-is from attribute pos_attr (-1 = no), w is the constant 1 (pos_w1) or taken from the same attribute's .w;
     // fragment - may discard, writes sample_mask, bitmap of the color numbers written
+#if defined(GAME_FEFW)
+    int8_t pos_attr; uint8_t pos_w1, may_discard, writes_smask, color_mask, fs_tri;
+#else
     int8_t pos_attr; uint8_t pos_w1, may_discard, writes_smask, color_mask;
+#endif
     // 合并 B 第 2 步（可读 tile 版本 <键>_bf，dmsh_fetch.py）：片元——可改采样 nfc 次（第 i 次：贴图槽 fc_reg、插值输出 fc_locn）、
     // 混用的贴图槽位图 fc_mixed（这些槽不得改读 tile）、输出 nfo 个（各自的颜色号 fo_color）；顶点——插值输出 locn 的 .xy 原样取自属性 uv_attr[locn]（-1 = 否）
     // Merge B step 2 (readable-tile version <key>_bf, dmsh_fetch.py): fragment - nfc redirectable samples (the i-th: texture slot fc_reg, interpolated output fc_locn),

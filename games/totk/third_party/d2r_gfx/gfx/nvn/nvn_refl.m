@@ -43,10 +43,39 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             NSString *k = b[@"kind"]; nvn_rbind *r = &o->b[o->nb];
             id rg = b[@"reg"]; int reg = [rg isKindOfClass:[NSNumber class]] ? [rg intValue] : -1, aid = [b[@"arg_id"] intValue];
             r->aid = (uint16_t)aid; r->reg = reg < 0 ? 0 : (uint16_t)reg;
+#if defined(GAME_FEFW)
+            {   /* The msl_name's user uniform bank (fp_t2d_cb6_0 → 6, fp_t_tcb_8 → 2): bank ≥ 4 marks a handle the shader
+                   fetches from that uniform block — the game's own texture-handle table — instead of a BindTexture slot. */
+                NSString *nm = b[@"msl_name"];
+                if ([nm isKindOfClass:NSString.class]) {
+                    NSRange cb = [nm rangeOfString:@"_cb"];
+                    if (cb.location != NSNotFound) {
+                        NSUInteger p = cb.location + 3; unsigned v = 0, any = 0;
+                        while (p < nm.length && [nm characterAtIndex:p] >= '0' && [nm characterAtIndex:p] <= '9') { v = v * 10 + (unsigned)[nm characterAtIndex:p] - '0'; p++; any = 1; }
+                        if (any && v > 2 && v < 32) r->bank = (uint8_t)v;
+                    }
+                }
+            }
+#endif
             if ([k isEqualToString:@"cbuf"]) r->kind = NVN_RB_CBUF;
             else if ([k isEqualToString:@"samp"]) r->kind = NVN_RB_SAMP;
             else if ([k isEqualToString:@"samp_tex"]) r->kind = NVN_RB_SAMPT;
+#if defined(GAME_FEFW)
+            else if ([k isEqualToString:@"tex"]) {
+                /* NVN c2 (tcb) maps texture slots 0..31 to tcb_8..tcb_46 (reg 0..31) and image slots 0..7 to tcb_48..tcb_56 (reg 32..39).
+                   When a shader queries imageSize() (TXQ) on a bound image, the translator emits a read-only tex binding (e.g. cp_t_tcb_48,
+                   reg 32, bank 0) alongside cp_i_tcb_48_ (img, reg 0). Route it to S.img[stage][reg - 32] (read-only) so get_width/get_height
+                   sees the real image instead of a 1x1 dummy. */
+                NSString *nm = b[@"msl_name"];
+                if (!r->bank && reg >= 32 && reg < 64 && [nm isKindOfClass:NSString.class] && [nm containsString:@"_tcb_"]) {
+                    r->kind = NVN_RB_IMG; r->reg = (uint16_t)(reg - 32); r->rw = 0; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf);
+                } else {
+                    r->kind = NVN_RB_TEX; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf);
+                }
+            }
+#else
             else if ([k isEqualToString:@"tex"]) { r->kind = NVN_RB_TEX; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); }
+#endif
             else if ([k isEqualToString:@"img"]) { r->kind = NVN_RB_IMG; dummy_kind(b[@"msl_type"], &r->dtt, &r->dpf); r->rw = refl_rw(b); }
             else if ([k isEqualToString:@"tbuf"]) { r->kind = NVN_RB_TBUF; uint8_t tt; dummy_kind(b[@"msl_type"], &tt, &r->dpf); }
             else if ([k isEqualToString:@"sbuf"]) { r->kind = NVN_RB_SBUFP; r->rw = refl_rw(b); }

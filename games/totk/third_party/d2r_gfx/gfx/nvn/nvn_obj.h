@@ -27,7 +27,11 @@ FITS(queue_builder_t, NVNqueueBuilder);
 typedef struct { uint32_t magic; NVNdevice *dev; uint64_t submits; } queue_t;                 FITS(queue_t, NVNqueue);
 
 typedef struct { NVNdevice *dev; void *mem; uint64_t size; uint32_t flags; } pool_builder_t;  FITS(pool_builder_t, NVNmemoryPoolBuilder);
+#if defined(GAME_FEFW)
+// game_mem/host/span: TOTK host-owned VM storage for physical/virtual pools (fefw_vpool.c); host is NULL for game-backed pools.
+#else
 // game_mem/host/span: TOTK host-owned VM storage for physical/virtual pools (totk_vpool.c); host is NULL for game-backed pools.
+#endif
 typedef struct { uint32_t magic, flags; uint8_t *mem; uint64_t size; uint8_t *game_mem, *host; uint64_t span; _Atomic uint32_t address_issued; } pool_t; FITS(pool_t, NVNmemoryPool);
 
 typedef struct { const pool_t *pool; int64_t off; int32_t n; } dpool_t;                       // 贴图 / 采样器描述符池 | Texture / sampler descriptor pool
@@ -122,8 +126,15 @@ enum {
     OP_STENCIL, OP_POLY_OFFSET, OP_DRAW, OP_DRAW_IDX, OP_DISPATCH, OP_BARRIER,
     OP_SET_TEX_POOL, OP_SET_SAMP_POOL, OP_COPY_B2T, OP_COPY_STRIDE, OP_BLEND_COLOR, OP_COPY_T2B, OP_BIND_IMG, OP_COPY_T2T, OP_RESET_COUNTER, OP_CLEAR_TEX, OP_DEPTH_CLAMP, OP_RENDER_ENABLE, OP_RASTER_DISCARD, OP_RENDER_COND, OP_PUSH_CONST, OP_FENCE_SYNC,
     OP_WAIT_EVENT,   // nvnCommandBufferWaitEvent {volatile uint32_t *val; uint32_t mode, value} (2026-11-08: recorded for cross-queue ordering)
+#if defined(GAME_FEFW)
+    OP_DLSS,         // nvnCommandBufferEvaluateDlss (NVN2): colour, depth and motion at the input size, written into the output (hle_nvn.c, nvn_mtl.m dlss_eval)
+#endif
     OP_COUNT_
 };
+#if defined(GAME_FEFW)
+enum { DLSS_COLOR, DLSS_DEPTH, DLSS_MOTION, DLSS_OUTPUT, DLSS_BIAS, DLSS_EXPOSURE, DLSS_TEXTURES };
+typedef struct { const tex_t *tex[DLSS_TEXTURES]; uint64_t net; int32_t iw, ih, ow, oh, base[DLSS_TEXTURES][2]; float mv[2], jitter[2], pre_exposure; uint32_t flags, reset; } p_dlss;
+#endif
 // 载荷（紧跟 op_hdr）
 // Payload (immediately follows op_hdr)
 typedef struct { int32_t n; const tex_t *color[8]; view_t cview[8]; uint8_t has_cview[8]; const tex_t *depth; view_t dview; uint8_t has_dview; } p_set_rt;
@@ -174,9 +185,15 @@ static inline int rt_dup_of(const p_set_rt *r, int i) {
 /* "ashot <path>" requests (end of nvn_mtl.m), taken at the game's present call with the screenshot queue lock held */
 void botw_ashot_poll(const void *t, long cur);
 #define BOTW_ASHOT_POLL(t, cur) botw_ashot_poll((t), (cur));
+#if defined(GAME_FEFW)
+/* Uncapped pacing ignores the game's present interval 2 by default (user 2026-10-19: "放开到120帧"; 2026-10-22: 120 by default, 2026-10-28: 144, up to 240 with TOTK_UNCAPPED_HZ); the
+   real-time frame step keeps the game's speed (botw.md). TOTK_UNCAPPED_INTERVAL=0 keeps the interval where a clock
+   divides it (TOTK_UNCAPPED_HZ, or the display rate on a phone). */
+#else
 /* Uncapped pacing ignores the game's present interval 2 by default (user 2026-10-19: "放开到120帧"; 2026-10-22: 120 by default, 2026-10-28: 144, 2026-12-02: 165, up to 240 with TOTK_UNCAPPED_HZ); the
    real-time frame step keeps the game's speed (botw.md). TOTK_UNCAPPED_INTERVAL=0 keeps the interval where a clock
    divides it (TOTK_UNCAPPED_HZ, or the display rate on a phone). */
+#endif
 #define UNCAPPED_INTERVAL_FROM_ENV(e) ((e) ? atoi(e) != 0 : 1)
 /* TOTK_T2B_LOG=1 (diagnostics, the black save thumbnail): every texture-to-buffer copy is logged with its source
    texture and destination, and after the GPU is done with how many destination bytes are not zero (end of nvn_mtl.m) */
@@ -213,10 +230,17 @@ void botw_mfx_scene_ready(void);   /* the upscale draw happened (or MetalFX repl
 /* Breath of the Wild's upscale draw writes RGB only (mask 0x7): the canvas keeps its cleared alpha, which nothing reads
    (the final copy into the swapchain is opaque); MetalFX writes alpha too. TOTK's draw writes all four. */
 #define BOTW_MFXUP_MASK_BAD (botw_ ? (S.chmask.mask & 0x7) != 0x7 : (S.chmask.mask & 0xf) != 0xf)
+#if defined(GAME_FEFW)
+/* Key 2 (MetalFX frame interpolation, fefw_mfx.m): Breath of the Wild's canvas is RGB10A2 (no float format), its scene is
+   finished by the upscale draw 0af88d51 (every later draw into the canvas is UI: the scene copy is taken before the first of
+   them), and its camera block is vertex uniform 0, 2336 bytes (view, view-projection, projection, inverse view, near / far,
+   aspect, field of view and size at the same offsets as TOTK's 2368-byte block; botw.md). */
+#else
 /* Key 2 (MetalFX frame interpolation, totk_mfx.m): Breath of the Wild's canvas is RGB10A2 (no float format), its scene is
    finished by the upscale draw 0af88d51 (every later draw into the canvas is UI: the scene copy is taken before the first of
    them), and its camera block is vertex uniform 0, 2336 bytes (view, view-projection, projection, inverse view, near / far,
    aspect, field of view and size at the same offsets as TOTK's 2368-byte block; botw.md). */
+#endif
 #define MFX_CANVAS_FMT_OK(f) (pf_is_float(f) || (f) == MTLPixelFormatRGB10A2Unorm)
 int botw_mfx_ui_draw(void *prog);   /* a draw into the canvas after the upscale draw is UI; the canvas is also drawn into before the scene (cleared and used early in the frame), those draws are not */
 void botw_mfx_frame_reset(void);
@@ -299,7 +323,15 @@ extern _Thread_local int botw_bra_attach;   /* tex_mtl for a render target: its 
 #define BOTW_ATTACH_TEX_U(t) ((__bridge id<MTLTexture>)({ botw_bra_attach = 1; void *r_ = tex_mtl_p(t); botw_bra_attach = 0; r_; }))
 #define BOTW_PKG_RENDER_ALIAS(pk, t) if (pk && pk->tex && !pk->owned && !botw_bra_attach) { void *a_ = botw_render_alias(t, (__bridge const void *)pk->tex); if (a_) return a_; }
 #else
+#if defined(GAME_FEFW)
+#ifdef GAME_FEFW
+#define MFX_CANVAS_FMT_OK(f) 1
+#else
 #define MFX_CANVAS_FMT_OK(f) pf_is_float(f)
+#endif
+#else
+#define MFX_CANVAS_FMT_OK(f) pf_is_float(f)
+#endif
 #ifdef GAME_OOT
 /* Ocarina of Time's frame interpolation (2026-11-10, run g44): the scene ends at the first draw into the canvas after the
    frame's upscaler network (oot_net_bypass.inc oot_ui_draw: those are the HUD's), and the camera is the game's 13,568-byte
@@ -363,17 +395,33 @@ int botw_wb_from_stage(void *e);   /* 1 written back from the stage, 0 failed, W
 #define BOTW_TINY_COMMIT()
 #define BOTW_LATE_FILTER(list, nl)
 #define BOTW_LATE_DROP(lo, hi)
+#if defined(GAME_FEFW)
+#ifdef GAME_FEFW
+#define UNCAPPED_INTERVAL_FROM_ENV(e) ((e) ? atoi(e) != 0 : 1)
+#else
 #define UNCAPPED_INTERVAL_FROM_ENV(e) e && atoi(e)
+#endif
+#else
+#define UNCAPPED_INTERVAL_FROM_ENV(e) e && atoi(e)
+#endif
 #ifdef GAME_OOT
 void botw_ashot_poll(const void *t, long cur);   /* OOT (2026-11-09): "ashot" / "ashotn" background screenshots at the real frame rate (flicker measurements) */
 #define BOTW_ASHOT_POLL(t, cur) botw_ashot_poll((t), (cur));
 #else
 #define BOTW_ASHOT_POLL(t, cur)
 #endif
+#if defined(GAME_FEFW)
+#if defined(GAME_OOT) || defined(GAME_FEFW)   /* its tracker splits ranges too (NVN_DIRTY_SPLIT, nvn_dirty.c): the same reason as Breath of the Wild's */
+#define BOTW_REUP_TRACKED(pk, t) (pk)->tracked = nvn_dirty_tracked((t)->mem, (t)->L.size);
+#else
+#define BOTW_REUP_TRACKED(pk, t)
+#endif
+#else
 #ifdef GAME_OOT   /* its tracker splits ranges too (NVN_DIRTY_SPLIT, nvn_dirty.c): the same reason as Breath of the Wild's */
 #define BOTW_REUP_TRACKED(pk, t) (pk)->tracked = nvn_dirty_tracked((t)->mem, (t)->L.size);
 #else
 #define BOTW_REUP_TRACKED(pk, t)
+#endif
 #endif
 #define BOTW_PKG_FIELDS
 #define BOTW_WB_LANDED(t)
@@ -417,12 +465,21 @@ void ui_pack_harvest(const char *fs_key, const tex_t *t);
 #define UI_PACK_OWNED(pk)
 #define UI_PACK_FREE()
 #endif
+#if defined(GAME_FEFW)
+/* Key 5 (MetalFX temporal anti-aliasing, fefw_taa.m): the compose draw that samples the linear HDR scene at fragment
+   texture slot 0 before tone mapping. TOTK: 0ac9a549 (tone mapping and bloom). Breath of the Wild 1.9.0: f7ee6fe1 (two
+   texel reads: the 1600x900 R11G11B10F scene at slot 0, the 320x180 bloom at slot 1; it writes the 1600x900 RGB10A2
+   picture that the upscale draw bd7ffdd4 then reads), found by those textures on the Kakariko route. 1.6.0: d14b1c38,
+   from the same archive (uking_pass_shader.sharcb), the same 1280 bytes of code and 99.4 % of its instruction words
+   equal to 1.9.0's (the nearest of all 1.6.0 fragment shaders; the next is 57 %); f7ee6fe1 is not in 1.6.0 (#178). */
+#else
 /* Key 5 (MetalFX temporal anti-aliasing, totk_taa.m): the compose draw that samples the linear HDR scene at fragment
    texture slot 0 before tone mapping. TOTK: 0ac9a549 (tone mapping and bloom). Breath of the Wild 1.9.0: f7ee6fe1 (two
    texel reads: the 1600x900 R11G11B10F scene at slot 0, the 320x180 bloom at slot 1; it writes the 1600x900 RGB10A2
    picture that the upscale draw bd7ffdd4 then reads), found by those textures on the Kakariko route. 1.6.0: d14b1c38,
    from the same archive (uking_pass_shader.sharcb), the same 1280 bytes of code and 99.4 % of its instruction words
    equal to 1.9.0's (the nearest of all 1.6.0 fragment shaders; the next is 57 %); f7ee6fe1 is not in 1.6.0 (#178). */
+#endif
 #ifdef GAME_BOTW
 #ifdef GAME_BOTW190
 #define TAA_COMPOSE(fs) !strncmp(fs->key, "f7ee6fe10b925543e905dfc9437ce67dc21a118d465b03bb3c9eccafdf2e33c4-", 65)
@@ -490,9 +547,15 @@ int mtl_warm_wait(int timeout_ms);
 int mtl_link_active(void);
 /* frame_ticks: 60 Hz ticks one game frame occupies (the game's present interval; 1 in display mode). */
 int mtl_link_wait_tick(uint64_t timeout_ns, unsigned frame_ticks);
+#if defined(GAME_FEFW)
+void mtl_link_paced_ticks(unsigned n);   // the frame being made was paced on n display-link ticks (0: not by the link); n >= 2 holds its picture for its whole-refresh period (#2389)
+#endif
 double mtl_presented_time(uint64_t n);
 int mtl_present_diag(uint64_t n, double *t_in, double *tick, double *target, double *blit_end, int *merged);   // the display link's pacing of present n (DM_NVN_TSV @pq_*)
+#if defined(GAME_FEFW)
+#else
 void mtl_link_paced_ticks(unsigned n);   // the frame being made was paced on n display-link ticks (0: not by the link); n >= 2 holds its picture for its whole-refresh period (#2389)
+#endif
    // 第 n 次出图（从 1 计）的实际呈现时刻（秒）；0 = 未就绪，−1 = 被丢弃
    // Actual presentation time (seconds) of the n-th present (counted from 1); 0 = not ready, −1 = dropped
 // 贴图释放（Finalize 时）
@@ -511,6 +574,9 @@ void mtl_write_texels(const tex_t *t, unsigned level, unsigned layer0, const NVN
 // Descriptor pool registration (texture ID / sampler ID → object snapshot), program release
 void mtl_reg_tex(int id, const tex_t *t, const view_t *v);
 void mtl_reg_samp(int id, const samp_par *p);
+#if defined(GAME_FEFW)
+void mtl_prog_forget(const prog_t *p);
+#endif
 void mtl_prog_release(prog_t *p);
 void mtl_prog_prefetch(const prog_t *p);   // TOTK_SHADER_PREFETCH=1: start compiling the program's known shader variants in the background
 // 新序号（> 0，全局递增）

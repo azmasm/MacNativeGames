@@ -61,3 +61,15 @@ def game_text(path):
             continue
         return game_view(rel.parts[0] if game else None, path)
     return path.read_text()
+
+
+def without(path, *games):
+    """path's text with the named games' own branches taken out (their identity macros undefined) and every other
+    conditional left as it is: a file of games/totk that games/oot compiles too, read without games/fefw's lines."""
+    macros = [f[2:].split('=')[0] for g in games for f in game_define(g) if f.startswith('-D')]
+    if not macros or Path(path).suffix not in C_FAMILY:
+        return Path(path).read_text()
+    r = subprocess.run(['unifdef', *[f'-U{m}' for m in macros], str(path)], capture_output=True, text=True)
+    if r.returncode not in (0, 1):
+        raise RuntimeError(f'unifdef {path}: {r.stderr}')
+    return r.stdout

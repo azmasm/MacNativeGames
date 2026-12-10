@@ -16,9 +16,9 @@ SHARED_MACROS = {'GAME_BOTW', 'GAME_TOTK', 'GAME_NS2'}   # games/totk's family: 
 CLANG = re.compile(r'(xcrun clang|\$\(CLANG\))(?!\+\+)(?=\s)')
 
 
-# games/totk's family: one runtime built per game by its own Makefile settings (GAME_BOTW / GAME_TOTK / GAME_NS2 ...);
-# each gets its GAME_DEFINE when it joins the shared files (unification step 3)
-NOT_YET = {'totk', 'oot', 'fefw'}
+# every game has one now (games/totk's names the folder, GAME_TOTK_RT: it builds TotK, BotW, Bananza and Pokopia, each
+# with its own GAME_BOTW / GAME_TOTK / GAME_NS2 ... besides); a new game without one fails, it is not added here
+NOT_YET = set()
 
 
 def identity(game):
