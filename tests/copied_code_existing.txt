@@ -71,7 +71,6 @@ aocx/runtime/controller_map.h
 aocx/runtime/game_slot.c
 aocx/runtime/gamepad.m
 aocx/runtime/gfx_probe.c
-aocx/runtime/romfs.c
 aocx/runtime/shared_font.c
 aocx/scripts/nca_romfs_section.py
 aocx/third_party/d2r/call_window.py
@@ -79,9 +78,7 @@ aocx/third_party/d2r/equiv.py
 aocx/third_party/d2r/nsoimg.py
 aocx/third_party/d2r/relr.py
 aocx/third_party/d2r/structck.py
-aocx/third_party/d2r_gfx/gfx/nvn/nvn_obj.h
 aocx/third_party/d2r_gfx/gfx/nvn/nvn_refl.h
-aocx/third_party/d2r_gfx/gfx/nvn/nvn_refl.m
 aocx/third_party/d2r_gfx/gfx/nvn/nvn_registry_lock.h
 aocx/third_party/d2r_gfx/gfx/nvn/totk_mfx.h
 aocx/third_party/d2r_gfx/gfx/nvn/totk_mfx.m
@@ -362,7 +359,6 @@ mk8dx/runtime/controller_map.h
 mk8dx/runtime/game_slot.c
 mk8dx/runtime/gamepad.m
 mk8dx/runtime/gfx_probe.c
-mk8dx/runtime/input.c
 mk8dx/runtime/movie_host.h
 mk8dx/runtime/romfs.c
 mk8dx/runtime/shared_font.c
@@ -630,7 +626,6 @@ ot0/third_party/d2r_gfx/gfx/nvn/totk_vpool.h
 ot0/third_party/d2r_gfx/gfx/tex/gen_bctc_msl.py
 ot0/third_party/d2r_gfx/gfx/tex/nvn_deswizzle.c
 ot0/third_party/d2r_gfx/gfx/tex/nvn_fmt_mtl.c
-p5r/runtime/applet_host.c
 p5r/runtime/aspect_math.h
 p5r/runtime/audio_mixer.c
 p5r/runtime/audio_mixer.h
@@ -640,20 +635,15 @@ p5r/runtime/controller_map.h
 p5r/runtime/game_slot.c
 p5r/runtime/gamepad.m
 p5r/runtime/gfx_probe.c
-p5r/runtime/input.c
 p5r/runtime/movie_host.c
 p5r/runtime/movie_host.h
-p5r/runtime/romfs.c
-p5r/runtime/runtime.h
 p5r/runtime/shared_font.c
 p5r/third_party/d2r/call_window.py
 p5r/third_party/d2r/equiv.py
 p5r/third_party/d2r/nsoimg.py
 p5r/third_party/d2r/relr.py
 p5r/third_party/d2r/structck.py
-p5r/third_party/d2r_gfx/gfx/nvn/nvn_obj.h
 p5r/third_party/d2r_gfx/gfx/nvn/nvn_refl.h
-p5r/third_party/d2r_gfx/gfx/nvn/nvn_refl.m
 p5r/third_party/d2r_gfx/gfx/nvn/nvn_registry_lock.h
 p5r/third_party/d2r_gfx/gfx/nvn/totk_mfx.h
 p5r/third_party/d2r_gfx/gfx/nvn/totk_mfx.m
@@ -992,7 +982,6 @@ unicorn/third_party/d2r_gfx/gfx/nvn/totk_vpool.h
 unicorn/third_party/d2r_gfx/gfx/tex/gen_bctc_msl.py
 unicorn/third_party/d2r_gfx/gfx/tex/nvn_deswizzle.c
 unicorn/third_party/d2r_gfx/gfx/tex/nvn_fmt_mtl.c
-w3/runtime/applet_host.c
 w3/runtime/aspect_math.h
 w3/runtime/audio_mixer.c
 w3/runtime/audio_mixer.h
@@ -1003,8 +992,6 @@ w3/runtime/gamepad.m
 w3/runtime/gfx_probe.c
 w3/runtime/movie_host.c
 w3/runtime/movie_host.h
-w3/runtime/romfs.c
-w3/runtime/runtime.h
 w3/runtime/shared_font.c
 w3/third_party/d2r/call_window.py
 w3/third_party/d2r/equiv.py

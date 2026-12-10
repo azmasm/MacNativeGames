@@ -4,6 +4,10 @@
 #import <Metal/Metal.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#include <errno.h>
+#include <stdlib.h>
+#endif
 
 // 哑贴图类型：与原 dummy_tex 同一套前缀判定（未绑贴图槽按 D3D 语义读出 0）
 // Dummy texture type: same prefix rules as the original dummy_tex (an unbound texture slot reads 0 per D3D semantics)
@@ -31,7 +35,11 @@ static int refl_rw(NSDictionary *b) {
 }
 int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
     memset(o, 0, sizeof *o);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    #define FAIL(...) do { free(o->c1); o->c1 = NULL; o->c1_len = 0; o->has_c1 = 0; snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
+#else
     #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
+#endif
     if (![j[@"route"] isEqual:@"B"]) FAIL("不是 B 反射（route ≠ B；A 路线 / PC 链反射已退役）");
     {   // Switch 原版翻译：种类与 NVN 槽号已由 dmsh_build.py 从 MSL 成员名解出 | Translated original Switch shaders: kind and NVN slot number are already parsed from the MSL member names by dmsh_build.py
         NSArray *bs = j[@"bindings"];
@@ -55,6 +63,63 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             else if ([k isEqualToString:@"c1"]) r->kind = NVN_RB_C1;
             else if ([k isEqualToString:@"drvcb"]) r->kind = [b[@"bank"] intValue] == 2 ? NVN_RB_DRV2 : NVN_RB_DRV0;
             else FAIL("B 绑定种类 %s 未实现（%s）", k.UTF8String, [b[@"msl_name"] UTF8String]);
+#if defined(GAME_AOCX) || defined(GAME_P5R)
+            /* A combined handle in a user constant buffer has no fixed NVN texture register. Maxwell c3..c16
+               are NVN user uniform slots 0..13; the name's hexadecimal offset is in 32-bit words. */
+            if (reg < 0 && (r->kind == NVN_RB_TEX || r->kind == NVN_RB_SAMPT)) {
+                const char *name = [b[@"msl_name"] UTF8String], *at = name ? strstr(name, "_t_cb") : NULL;
+                if (at) {
+                    char *end; errno = 0;
+                    unsigned long bank = strtoul(at + 5, &end, 10);
+                    if (errno || end == at + 5 || *end != '_') FAIL("invalid uniform texture binding %s", name);
+                    const char *word_start = end + 1; unsigned long word = strtoul(word_start, &end, 16);
+                    const char *suffix = r->kind == NVN_RB_SAMPT ? "Smplr" : "";
+                    if (errno || end == word_start || strcmp(end, suffix) || bank < 3 || bank > 16 || word > 0x3fff)
+                        FAIL("uniform texture binding out of range or unsupported: %s", name);
+                    reg = (int)bank - 3; r->reg = (uint16_t)reg; r->off = (uint16_t)(word * 4);
+                    r->kind = r->kind == NVN_RB_TEX ? NVN_RB_TEXU : NVN_RB_SAMPU;
+                }
+            }
+#elif defined(GAME_W3)
+            /* A combined handle in a user constant buffer has no fixed NVN texture register. Maxwell c3..c16
+               are NVN user uniform slots 0..13; the name's hexadecimal offset is in 32-bit words. */
+            if (reg < 0 && (r->kind == NVN_RB_TEX || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_SAMP)) {
+                const char *name = [b[@"msl_name"] UTF8String], *at = name ? strstr(name, "_t_cb") : NULL;
+                /* Tears of the Kingdom's translator (Service.cs DecodeTex) packs both handles' banks into the name:
+                   _t_cb<slots>_<handle hex>, slots = texture bank | (sampler bank + 1) << 16, handle = word0 | word1 << 14 |
+                   type << 28 (type != 0: word1 is the separate sampler handle's word). A texture or sampler whose handle
+                   word sits in a user constant buffer (banks 3..16) is read from that buffer at bind time (TEXU / SAMPU),
+                   as the older single-bank names below. The Witcher 3: "fp_t_cb720898_2000405CSmplr" = sampler handle in
+                   c10 word 1 (2026-11-23). */
+                if (at) {
+                    char *e1; errno = 0;
+                    unsigned long slots = strtoul(at + 5, &e1, 10);
+                    if (!errno && e1 != at + 5 && *e1 == '_' && slots > 0xffff) {
+                        char *e2; unsigned long h = strtoul(e1 + 1, &e2, 16);
+                        const char *suffix = r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_SAMP ? "Smplr" : "";
+                        unsigned long tb = slots & 0xffff, sb = (slots >> 16) - 1, ty = h >> 28;
+                        unsigned long word = r->kind == NVN_RB_TEX ? (h & 0x3fff) : ty ? ((h >> 14) & 0x3fff) : (h & 0x3fff);
+                        unsigned long bank = r->kind == NVN_RB_TEX ? tb : ty ? sb : tb;
+                        if (e2 != e1 + 1 && !strcmp(e2, suffix) && bank >= 3 && bank <= 16 && word <= 0x3fff) {
+                            reg = (int)bank - 3; r->reg = (uint16_t)reg; r->off = (uint16_t)(word * 4);
+                            r->kind = r->kind == NVN_RB_TEX ? NVN_RB_TEXU : NVN_RB_SAMPU;
+                            at = NULL;
+                        }
+                    }
+                }
+                if (at) {
+                    char *end; errno = 0;
+                    unsigned long bank = strtoul(at + 5, &end, 10);
+                    if (errno || end == at + 5 || *end != '_') FAIL("invalid uniform texture binding %s", name);
+                    const char *word_start = end + 1; unsigned long word = strtoul(word_start, &end, 16);
+                    const char *suffix = r->kind == NVN_RB_SAMPT ? "Smplr" : "";
+                    if (errno || end == word_start || strcmp(end, suffix) || bank < 3 || bank > 16 || word > 0x3fff)
+                        FAIL("uniform texture binding out of range or unsupported: %s", name);
+                    reg = (int)bank - 3; r->reg = (uint16_t)reg; r->off = (uint16_t)(word * 4);
+                    r->kind = r->kind == NVN_RB_TEX ? NVN_RB_TEXU : NVN_RB_SAMPU;
+                }
+            }
+#endif
             if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU) && reg < 0)
                 FAIL("B 绑定 %s 没解出槽号", [b[@"msl_name"] UTF8String]);
             o->nb++;
@@ -64,7 +129,14 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
         NSArray *uf = j[@"drv_unfillable"];
         if ([uf isKindOfClass:[NSArray class]] && uf.count) FAIL("运行时读驱动段的回放层填不了的位置：%s", [[uf componentsJoinedByString:@" "] UTF8String]);
         NSString *c1 = j[@"c1"];
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        /* Up to the 64 KiB constant segment the runtime declares (nvn_mtl.m C1_DECL_SIZE; c1_len is 16-bit): Age of Calamity's
+           shaders carry c1 segments beyond the 4 KB the array had (4,352 bytes in its first battle). */
+        if (c1.length % 2 || c1.length / 2 > 0xffff) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
+        if (c1.length && !(o->c1 = malloc(c1.length / 2))) FAIL("c1 的 %lu 字节分配失败", (unsigned long)c1.length / 2);
+#else
         if (c1.length % 2 || c1.length / 2 > sizeof o->c1) FAIL("c1 长 %lu 字节，超上限或不成对", (unsigned long)c1.length / 2);
+#endif
         if (c1.length) { o->has_c1 = 1; o->c1_len = (uint16_t)(c1.length / 2); for (unsigned i = 0; i < o->c1_len; i++) o->c1[i] = (uint8_t)strtoul([[c1 substringWithRange:NSMakeRange(2 * i, 2)] UTF8String], NULL, 16); }
         for (NSDictionary *v in j[@"vertex_inputs"]) {   // [[attribute(n)]]：n 即 NVN 顶点属性号 | [[attribute(n)]]: n is the NVN vertex attribute number
             int loc = [v[@"location"] intValue]; NSString *t = v[@"msl_type"];

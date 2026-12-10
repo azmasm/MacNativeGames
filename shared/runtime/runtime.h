@@ -7,7 +7,15 @@ typedef struct { const char *name; uint64_t value, size; unsigned defined, bindi
 typedef struct { uint64_t ret, original; unsigned timer, arg; } Gate;
 typedef struct {
  const char *name, *digest; size_t file_size, size;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+ uint64_t text_end, ro_off, data_off, key_off, init, ctor_flag, init_array, init_size;
+ /* patch_off < 0 when the patch area lies patch_lead bytes before the module (games/dread's layout: a 1.2 GiB .bss puts
+    an after-image patch area out of branch reach); then the file starts at -patch_lead and .bss and the key page past it
+    are zero. */
+ int64_t patch_off; uint64_t patch_lead, patch_size, image_size;
+#else
  uint64_t text_end, ro_off, data_off, patch_off, key_off, init, ctor_flag, init_array, init_size;
+#endif
  const Symbol *symbols; unsigned nsym; const Reloc *relocs; unsigned nreloc;
  const Gate *gates; unsigned ngate; unsigned *hash, hash_mask;
  uint8_t *base; unsigned relative, symbolic, cross, weak;
@@ -24,7 +32,11 @@ void *runtime_hle_wrap(void *fn);
 void runtime_hle_stack_set(uintptr_t top);
 void *runtime_font_override(const char *name);
 void *runtime_codec_override(const char *name);
+#if defined(GAME_P5R) || defined(GAME_W3)
+void *runtime_movie_override(const char *name);   /* runtime/movie_host.c: movie::Decoder (CRI Mana's VP9 movies) on the host */
+#else
 void *runtime_movie_override(const char *name);   /* runtime/movie_host.c: movie::Decoder for VP9 cutscenes */
+#endif
 void *runtime_time_override(const char *name);
 void *runtime_applet_override(const char *name);
 void *runtime_swkbd_override(const char *name);   /* runtime/swkbd_host.c: nn::swkbd text entry with keyboard or controller */
@@ -261,4 +273,9 @@ void runtime_feedback_quiet(void);   /* focus lost: stop rumbling */
 void runtime_feedback_attach(GCController *controller);
 void runtime_feedback_active(void);   /* the app became active: manual-activation controllers need their sensors on again */
 void runtime_feedback_detach(GCController *controller);
+#endif
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* A range wholly inside one module's data or .bss whose 4 KiB pages are all read-write and not locked (memory state
+   CodeData, which svcMapMemory accepts as a stack source). */
+int runtime_module_data_rw(uint64_t address,uint64_t size);
 #endif

@@ -71,6 +71,84 @@ static void show_error(uint32_t result) {
     fprintf(stderr, "[totk] game error dialog: %04u-%04u (result %#x)\n", 2000 + (result & 0x1ff), (result >> 9) & 0x1fff, result);
 }
 
+#if defined(GAME_AOCX)
+/* ---------- nn::web: the host has no browser applet ----------
+   Layouts from the 1.3.0 sdk: ShowOfflineHtmlPageArg starts with a 0x2000-byte list (u16 count at +0, entries from +8,
+   each u16 kind, u16 size, u32 0, then size bytes; the document path is kind 6, SetDocumentPath at sdk+0x3b5f10).
+   OfflineHtmlPageReturnValue is 0x1010 bytes: exit reason at +0 (constructor stores 20, GetOfflineExitReason reads a
+   32-bit value), last URL at +8 and its size at +0x1008. main's one caller (main+0x6cb5b4) treats a nonzero Result as
+   failure and reads the last URL only for exit reason 3, so the page reports success, closed by the player (1). */
+#define WEB_ARG_SIZE 0x2000u
+#define WEB_DOCUMENT_PATH 6
+#define WEB_EXIT_BACK_BUTTON 1
+static unsigned show_offline_html_page(void *out, const void *arg) {
+    const uint8_t *a = arg; const char *path = NULL; int path_len = 0;
+    unsigned count = a ? (unsigned)(a[0] | a[1] << 8) : 0;
+    for (size_t at = 8; count-- && at + 8 <= WEB_ARG_SIZE;) {
+        unsigned kind = a[at] | a[at + 1] << 8, size = a[at + 2] | a[at + 3] << 8;
+        if (at + 8 + size > WEB_ARG_SIZE) break;
+        if (kind == WEB_DOCUMENT_PATH) { path = (const char *)a + at + 8; path_len = (int)strnlen(path, size); break; }
+        at += 8 + size;
+    }
+    fprintf(stderr, "[totk] offline web page \"%.*s\" requested; no browser applet on the host, reported closed\n", path_len, path ? path : "");
+    if (!out) runtime_fail("offline web page without a return value");
+    uint8_t *r = out; memset(r, 0, 0x1010); uint64_t reason = WEB_EXIT_BACK_BUTTON; memcpy(r, &reason, sizeof reason);
+    return 0;
+}
+
+/* Red Dead Redemption (SDK 15.3.2): the docked display's resolution, which the host keeps (the window scales the picture),
+   so its change event is bound and never signalled. RestartProgram (the game asks for it after a change it cannot make
+   live) is not done by the host: it stops with a message instead of looking frozen. */
+static void default_display_resolution(int *w, int *h) { if (w) *w = 1920; if (h) *h = 1080; }
+static void default_display_resolution_event(void *event) { if (!event) runtime_fail("display resolution event"); hle_bind_system_event(event, 0); }
+static void restart_program(const void *argument, uint64_t size) { (void)argument; (void)size; runtime_fail("the game asked to restart (nn::oe::RestartProgram): start it again"); }
+
+/* Age of Calamity (SDK 9.6.0) sets up the copyright overlay of the console's screenshots and recordings at boot
+   (InitializeCopyrightFrameBuffer crashed in the SDK, which maps the buffer through the applet's display service). The host
+   takes no screenshots of its own through the system: the overlay is accepted and never drawn. */
+static void copyright_frame_buffer(void *buffer, uint64_t size) { (void)buffer; (void)size; }
+static void copyright_image(const void *image, uint64_t size, int x, int y, int w, int h, int origin) {
+    (void)image; (void)size; (void)origin;
+    static int once; if (!once++) fprintf(stderr, "[totk] screenshot copyright image %dx%d at %d,%d: accepted, not drawn\n", w, h, x, y);
+}
+static void copyright_visibility(int visible) { (void)visible; }
+/* nn::err::ShowError(ErrorCode): the error code form of the dialog above; ErrorCode {u32 category, u32 number} comes by
+   value in x0 (category in the low half). */
+static void show_error_code(uint64_t code) { fprintf(stderr, "[totk] game error dialog: %04u-%04u\n", (unsigned)(uint32_t)code, (unsigned)(code >> 32)); }
+
+#elif defined(GAME_P5R) || defined(GAME_W3)
+/* ---------- nn::web: the host has no browser applet ----------
+   Layouts from the 1.3.0 sdk: ShowOfflineHtmlPageArg starts with a 0x2000-byte list (u16 count at +0, entries from +8,
+   each u16 kind, u16 size, u32 0, then size bytes; the document path is kind 6, SetDocumentPath at sdk+0x3b5f10).
+   OfflineHtmlPageReturnValue is 0x1010 bytes: exit reason at +0 (constructor stores 20, GetOfflineExitReason reads a
+   32-bit value), last URL at +8 and its size at +0x1008. main's one caller (main+0x6cb5b4) treats a nonzero Result as
+   failure and reads the last URL only for exit reason 3, so the page reports success, closed by the player (1). */
+#define WEB_ARG_SIZE 0x2000u
+#define WEB_DOCUMENT_PATH 6
+#define WEB_EXIT_BACK_BUTTON 1
+static unsigned show_offline_html_page(void *out, const void *arg) {
+    const uint8_t *a = arg; const char *path = NULL; int path_len = 0;
+    unsigned count = a ? (unsigned)(a[0] | a[1] << 8) : 0;
+    for (size_t at = 8; count-- && at + 8 <= WEB_ARG_SIZE;) {
+        unsigned kind = a[at] | a[at + 1] << 8, size = a[at + 2] | a[at + 3] << 8;
+        if (at + 8 + size > WEB_ARG_SIZE) break;
+        if (kind == WEB_DOCUMENT_PATH) { path = (const char *)a + at + 8; path_len = (int)strnlen(path, size); break; }
+        at += 8 + size;
+    }
+    fprintf(stderr, "[totk] offline web page \"%.*s\" requested; no browser applet on the host, reported closed\n", path_len, path ? path : "");
+    if (!out) runtime_fail("offline web page without a return value");
+    uint8_t *r = out; memset(r, 0, 0x1010); uint64_t reason = WEB_EXIT_BACK_BUTTON; memcpy(r, &reason, sizeof reason);
+    return 0;
+}
+
+/* Red Dead Redemption (SDK 15.3.2): the docked display's resolution, which the host keeps (the window scales the picture),
+   so its change event is bound and never signalled. RestartProgram (the game asks for it after a change it cannot make
+   live) is not done by the host: it stops with a message instead of looking frozen. */
+static void default_display_resolution(int *w, int *h) { if (w) *w = 1920; if (h) *h = 1080; }
+static void default_display_resolution_event(void *event) { if (!event) runtime_fail("display resolution event"); hle_bind_system_event(event, 0); }
+static void restart_program(const void *argument, uint64_t size) { (void)argument; (void)size; runtime_fail("the game asked to restart (nn::oe::RestartProgram): start it again"); }
+
+#endif
 void *runtime_applet_override(const char *name) {
     static const struct { const char *name; void *fn; } map[] = {
         {"_ZN2nn6applet23GetPreviousProgramIndexEv", previous_program_index},
@@ -82,6 +160,19 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", inactivity_extended},
         {"_ZN2nn2oe17FinishStartupLogoEv", finish_startup_logo}, {"_ZN2nn2oe25TryPopNotificationMessageEPj", try_pop},
         {"_ZN2nn2oe22PopNotificationMessageEv", pop},
+#if defined(GAME_AOCX)
+        {"_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_", default_display_resolution},
+        {"_ZN2nn2oe38GetDefaultDisplayResolutionChangeEventEPNS_2os11SystemEventE", default_display_resolution_event},
+        {"_ZN2nn2oe14RestartProgramEPKvm", restart_program},
+        {"_ZN2nn2oe30InitializeCopyrightFrameBufferEPvm", copyright_frame_buffer},
+        {"_ZN2nn2oe17SetCopyrightImageEPKvmiiiiNS0_16WindowOriginModeE", copyright_image},
+        {"_ZN2nn2oe22SetCopyrightVisibilityEb", copyright_visibility},
+        {"_ZN2nn3err9ShowErrorENS0_9ErrorCodeE", show_error_code},
+#elif defined(GAME_P5R) || defined(GAME_W3)
+        {"_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_", default_display_resolution},
+        {"_ZN2nn2oe38GetDefaultDisplayResolutionChangeEventEPNS_2os11SystemEventE", default_display_resolution_event},
+        {"_ZN2nn2oe14RestartProgramEPKvm", restart_program},
+#endif
         {"_ZN2nn5prepo10PlayReport4SaveEv", report_save}, {"_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", report_save_uid},
         {"_ZN2nn5prepo28RequestImmediateTransmissionEv", immediate_transmission},
         {"_ZN2nn5prepo27AddInternetConnectionStatusEPNS0_10PlayReportEPKcS4_S4_", connection_status},
@@ -97,6 +188,9 @@ void *runtime_applet_override(const char *name) {
         {"_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", nfp_no_device},
         {"_ZN2nn3err9ShowErrorENS_6ResultE", show_error},
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        {"_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", show_offline_html_page},
+#endif
     };
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (!strcmp(name, map[i].name)) return map[i].fn;
     return NULL;

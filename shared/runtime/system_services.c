@@ -116,10 +116,22 @@ static void screenshot_image_orientation(int orientation) {
 static uint32_t pop_open_users(int32_t *count, void *handles, int32_t max) {
     (void)handles; (void)max; if (!count) runtime_fail("PopOpenUsers count pointer"); *count = 0; return 0;
 }
+#if defined(GAME_W3)
+static int32_t list_frame_history(void *out, int32_t count, const void *layer) { (void)out; (void)count; (void)layer; return 0; }
+#endif
 void *runtime_by3_override(const char *name) {
     static const struct { const char *name; void *fn; } entries[] = {
+#if defined(GAME_W3)
+        /* The Witcher 3 reads the presented frames' history (nn::vi): none recorded here, as games/xc3 answers. */
+        {"_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE", list_frame_history},
+#endif
         {"_ZN2nn2oe13MuteRecordingEv", nop}, {"_ZN2nn2oe15UnmuteRecordingEv", nop},
         {"_ZN2nn2oe15EnableRecordingEv", nop}, {"_ZN2nn2oe16DisableRecordingEv", nop},
+#if defined(GAME_P5R) || defined(GAME_W3)
+        /* Persona 5 Royal: its title and menus turn the capture button off and on; the original sdk+0x36e500 calls through
+           the null self controller of this host. The Mac's capture (screenshot.h) does not ask the game. */
+        {"_ZN2nn2oe16EnableScreenShotEv", nop}, {"_ZN2nn2oe17DisableScreenShotEv", nop},
+#endif
         {"_ZN2nn2oe29SetScreenShotImageOrientationENS_5album16ImageOrientationE", screenshot_image_orientation},
         {"_ZN2nn2oe14ExecuteProgramEiPKvm", execute_program},
         {"_ZN2nn4nifm10InitializeEv", ok}, {"_ZN2nn4nifm18IsNetworkAvailableEv", network_available},
@@ -130,6 +142,9 @@ void *runtime_by3_override(const char *name) {
         {"_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", nifm_unavailable},
         {"_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", nifm_unavailable},
         {"_ZN2nn4nifm26GetCurrentPrimaryIpAddressEPNS_6socket6InAddrE", nifm_unavailable},
+#if defined(GAME_P5R) || defined(GAME_W3)
+        {"_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", nifm_unavailable},   /* the older SDKs' in_addr form (Persona 5 Royal) */
+#endif
         {"_ZN2nn3ssl10InitializeEv", ok}, {"_ZN2nn3ssl8FinalizeEv", ok},
         {"_ZN2nn3ssl14BuiltInManager22GetBuiltInCertificatesEPPNS0_26BuiltInCertificateInfoBaseEPhjPNS0_15CaCertificateIdEj", ssl_unavailable},
         {"_ZN2nn3ssl14BuiltInManager28GetBuiltInCertificateBufSizeEPjPNS0_15CaCertificateIdEj", ssl_unavailable},

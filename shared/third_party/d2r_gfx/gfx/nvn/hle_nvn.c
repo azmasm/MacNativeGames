@@ -1,3 +1,6 @@
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#include "dm_signpost.h"   // Odyssey: os_signpost stall markers
+#endif
 #include <malloc/malloc.h>
 // NVN 接口层：接管 main 导入的 nvnBootstrapLoader，sdk 里的 NVN 驱动整块不执行。
 // 523 个 NVN 名字一律返回计数跳板（nvn_thunks.S），跳板再转到这里的实现：
@@ -150,10 +153,18 @@ NVN(nvnDeviceGetProcAddress, PFNNVNGENERICFUNCPTRPROC, const NVNdevice *d, const
 // 设备属性：Tegra X1 实测值（nnheaders nvn_DeviceConstantsNX.h，在 SMO 上逐项调 nvnDeviceGetInteger 得到）
 // Device properties: values measured on Tegra X1 (nnheaders nvn_DeviceConstantsNX.h, obtained by calling nvnDeviceGetInteger item by item on SMO)
 static const int g_devinfo[] = {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_MK8DX)
+    [0x00] = 53, [0x01] = 311,  // Odyssey 1.3.0 main+0x9414c4 checks 53; +0x9414d0 requires minor >= 311.
+#else
+    [0x00] = 55, [0x01] = 15,   // Experimental ABI target: TOTK main+e9d614 requires major 55, minor >= 15. Unsupported functions stop.
+#endif
+#else
 #ifdef GAME_BOTW
     [0x00] = 53, [0x01] = 311,  // Breath of the Wild 1.6.0 main+0xe55304 requires major 53, minor >= 311 (botw.md).
 #else
     [0x00] = 55, [0x01] = 15,   // Experimental ABI target: TOTK main+e9d614 requires major 55, minor >= 15. Unsupported functions stop.
+#endif
 #endif
     [0x02] = 14, [0x03] = 65536, [0x04] = 256, [0x05] = 8, [0x06] = 16, [0x07] = 4, [0x08] = 16, [0x09] = 32,
     [0x0A] = 16, [0x0B] = 4, [0x0C] = 4, [0x0D] = 4, [0x0E] = 16, [0x0F] = 32, [0x10] = 32, [0x11] = 256, [0x12] = 256,
@@ -183,6 +194,16 @@ NVN(nvnDeviceGetInteger, void, const NVNdevice *d, NVNdeviceInfo what, int *out)
     }
     OLOG("DeviceGetInteger %#x -> %d", w, *out);
 }
+#if defined(GAME_P5R) || defined(GAME_W3)
+/* Fast-clear registration is an optimisation hint: it never changes what a clear writes, and Metal chooses its fast-clear
+   encodings itself. Persona 5 Royal's Needle device (RsdxDevice11CoreCommonUtil Initialize, main+0x1025434) asserts the
+   registration succeeds ("nvnresult"): the earlier answer, false ("not registered", from TotK's copy), stopped it at its
+   first NVN calls. The driver answers true while its table has room, so this port says true; clears stay normal clears. */
+NVN(nvnDeviceRegisterFastClearColor, NVNboolean, NVNdevice *d,const float *color,NVNformat format){(void)d;(void)color;(void)format;return 1;}
+NVN(nvnDeviceRegisterFastClearColori, NVNboolean, NVNdevice *d, const int *c, NVNformat f) { (void)d; (void)c; (void)f; return 1; }
+NVN(nvnDeviceRegisterFastClearColorui, NVNboolean, NVNdevice *d, const uint32_t *c, NVNformat f) { (void)d; (void)c; (void)f; return 1; }
+NVN_NOPROTO(nvnDeviceRegisterFastClearDepth, NVNboolean, NVNdevice *d) { (void)d; return 1; }
+#else
 /* Metal chooses fast-clear encodings itself; this backend has no programmable
  * NVN fast-clear registry. Report unavailable so the game retains normal clears. */
 NVN(nvnDeviceRegisterFastClearColor, NVNboolean, NVNdevice *d,const float *color,NVNformat format){(void)d;(void)color;(void)format;return 0;}
@@ -190,6 +211,7 @@ NVN(nvnDeviceRegisterFastClearColor, NVNboolean, NVNdevice *d,const float *color
 NVN(nvnDeviceRegisterFastClearColori, NVNboolean, NVNdevice *d, const int *c, NVNformat f) { (void)d; (void)c; (void)f; return 0; }
 NVN(nvnDeviceRegisterFastClearColorui, NVNboolean, NVNdevice *d, const uint32_t *c, NVNformat f) { (void)d; (void)c; (void)f; return 0; }
 NVN_NOPROTO(nvnDeviceRegisterFastClearDepth, NVNboolean, NVNdevice *d) { (void)d; return 0; }
+#endif
 NVN(nvnDeviceGetImageHandle, NVNimageHandle, const NVNdevice *d, int id) { (void)d; return (NVNimageHandle)id; }
 // 分离贴图 / 采样器句柄：值 = 描述符号（采样器号放 20 位以上，与组合句柄的位布局一致）
 // Separate texture / sampler handles: value = descriptor index (the sampler index goes in bit 20 and above, consistent with the bit layout of combined handles)
@@ -207,6 +229,17 @@ NVN(nvnDeviceInstallDebugCallback, void, NVNdevice *d, const PFNNVNDEBUGCALLBACK
     dev_t_ *o = (dev_t_ *)d; o->dbg_cb = B(enable) ? (void *)cb : NULL; o->dbg_data = data;
 }
 NVN(nvnDeviceSetWindowOriginMode, void, NVNdevice *d, NVNwindowOriginMode m) { ((dev_t_ *)d)->origin = m; LOG("[nvn] 窗口原点 %s", m ? "左上（同 D3D / Metal）" : "左下（GL）"); }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_MK8DX)
+/* NVN's default depth mode is NEAR_IS_MINUS_W (enum value 0, the OpenGL convention): a device the game never calls
+   nvnDeviceSetDepthMode on keeps it. TOTK sets it explicitly; Breath of the Wild never does, and its full-screen copy
+   to the swapchain has clip z = -1 (the near plane), which the 0..w convention clipped away: the window stayed magenta
+   (botw.md). */
+static _Atomic int g_depth_near_minus_w = 1;
+#else
+static _Atomic int g_depth_near_minus_w;
+#endif
+#else
 #ifdef GAME_BOTW
 /* NVN's default depth mode is NEAR_IS_MINUS_W (enum value 0, the OpenGL convention): a device the game never calls
    nvnDeviceSetDepthMode on keeps it. TOTK sets it explicitly; Breath of the Wild never does, and its full-screen copy
@@ -215,6 +248,7 @@ NVN(nvnDeviceSetWindowOriginMode, void, NVNdevice *d, NVNwindowOriginMode m) { (
 static _Atomic int g_depth_near_minus_w = 1;
 #else
 static _Atomic int g_depth_near_minus_w;
+#endif
 #endif
 int totk_depth_near_minus_w(void) { return atomic_load(&g_depth_near_minus_w); }
 NVN(nvnDeviceSetDepthMode, void, NVNdevice *d, NVNdepthMode m) { ((dev_t_ *)d)->depth_mode = m; atomic_store(&g_depth_near_minus_w, m == NVN_DEPTH_MODE_NEAR_IS_MINUS_W); LOG("[nvn] 深度模式 %s", m ? "近=0（同 D3D / Metal）" : "近=-w（GL）：顶点着色器翻译时做 z=(z+w)/2 转换"); }
@@ -228,6 +262,9 @@ NVN(nvnMemoryPoolBuilderSetStorage, void, NVNmemoryPoolBuilder *b, void *m, size
 NVN(nvnMemoryPoolBuilderSetFlags, void, NVNmemoryPoolBuilder *b, int f) { ((pool_builder_t *)b)->flags = f; }
 // TOTK: logging switches checked on per-call paths (command memory, recording, submits) are read once.
 static int cmdlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CMD_LOG") != NULL; return on; }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+static int chainlog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_CHAIN_LOG") != NULL; return on; }   // once: EndRecording and Submit run per command buffer (upstream 9517487)
+#endif
 static int poollog_env(void) { static int on = -1; if (on < 0) on = getenv("TOTK_POOL_LOG") != NULL; return on; }
 #ifdef GAME_BOTW
 static void guest_chain(const char *what);
@@ -259,7 +296,13 @@ NVN(nvnMemoryPoolMap, void *, const NVNmemoryPool *p){const pool_t *v=(const voi
 #ifdef GAME_BOTW
  if(v->magic!=MAGIC('P','O','O','L')||(v->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)||!v->mem){static int n;if(n++<12)LOG("【红】nvnMemoryPoolMap(%p) -> NULL: magic %#x flags %#x mem %p size %#llx",(void *)p,v->magic,v->flags,(void *)v->mem,(unsigned long long)v->size);}
 #endif
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+ if(v->magic!=MAGIC('P','O','O','L'))return NULL;if(v->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)return NULL;
+ if(v->mem){void mtl_pool_map(const pool_t *p);mtl_pool_map(v);}   /* GPU renderings into the pool reach the CPU's view (nvn_mtl.m, #1901) */
+ return v->mem;}
+#else
  if(v->magic!=MAGIC('P','O','O','L'))return NULL;return (v->flags&NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)?NULL:v->mem;}
+#endif
 NVN(nvnMemoryPoolMapVirtual, NVNboolean, NVNmemoryPool *p, int n, const NVNmappingRequest *r) {
     return (NVNboolean)totk_vpool_map((pool_t *)p, n, (const totk_mapping_request *)(const void *)r);
 }
@@ -320,6 +363,11 @@ NVN(nvnSamplerPoolInitialize, NVNboolean, NVNsamplerPool *sp, const NVNmemoryPoo
 }
 NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { (void)sp; }
 NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { (void)sp; mtl_reg_samp(id, &((const samp_t *)s)->p); }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* Red Dead Redemption (SDK 15.3.2) registers samplers straight from their builders (NVN 55): the same parameters
+   nvnSamplerInitialize would copy into the sampler. */
+NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) { (void)sp; mtl_reg_samp(id, &((const samp_builder_t *)b)->p); }
+#endif
 
 // ---------- 贴图 ----------
 // ---------- Textures ----------
@@ -561,6 +609,13 @@ NVN(nvnProgramFinalize, void, NVNprogram *p) { x_drain(); mtl_prog_release((prog
 static const void *control_intern(const void *control) {
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static const uint8_t **slots; static size_t cap, used;
     if (!control) return NULL;
+#if defined(GAME_W3)
+    /* The section's own size is the word at +0x20 when it is shorter than 0x880 (nvn_mtl.m ctl_key_len, the same rule):
+       The Witcher 3 keeps a 0x7d0-byte section at the very end of an address region (control 0x7c540ff7c0, next page
+       unmapped), so reading 0x880 bytes faulted (2026-11-23). Only those bytes are read; the copy is zero-padded. */
+    uint8_t own[CONTROL_BYTES]; uint32_t len; memcpy(&len, (const uint8_t *)control + 0x20, 4);
+    if (len >= 0x7cc && len < CONTROL_BYTES) { memcpy(own, control, len); memset(own + len, 0, CONTROL_BYTES - len); control = own; }
+#endif
     uint64_t h = 1469598103934665603ull; const uint8_t *b = control;
     for (size_t i = 0; i < CONTROL_BYTES; i++) h = (h ^ b[i]) * 1099511628211ull;
     pthread_mutex_lock(&mu);
@@ -583,6 +638,9 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData 
     if (n < 0 || n > 6) { LOG("【红】ProgramSetShaders 阶段数 %d", n); return 0; }
     mtl_prog_release(o); o->nstage = n; memcpy(o->sd, sd, n * sizeof *sd); o->serial = nvn_new_serial();
     for (int i = 0; i < n; i++) o->sd[i].control = control_intern(o->sd[i].control);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    mtl_prog_prefetch(o);
+#endif
     OLOG("ProgramSetShaders %p n=%d data0=%#llx", (void *)p, n, n ? (unsigned long long)sd[0].data : 0ull);
     return 1;
 }
@@ -714,6 +772,10 @@ NVN(nvnQueueBuilderGetQueueMemorySize, size_t, const NVNqueueBuilder *b) {
     return (o->cmd_sz + o->comp_sz + o->ctl_sz + 4095) & ~(size_t)4095;
 }
 NVN(nvnQueueBuilderSetQueueMemory, void, NVNqueueBuilder *b, void *m, size_t n) { QB(b)->mem = m; QB(b)->mem_sz = n; }
+#if defined(GAME_W3)
+/* The Witcher 3 sets its queues' priority; the host keeps Metal's own scheduling (as games/totk's). */
+NVN_NOPROTO(nvnQueueBuilderSetQueuePriority, void, NVNqueueBuilder *b, int priority) { (void)b; (void)priority; }
+#endif
 NVN(nvnQueueInitialize, NVNboolean, NVNqueue *q, const NVNqueueBuilder *b) {
     *(queue_t *)q = (queue_t){MAGIC('Q', 'U', 'E', 'U'), ((const queue_builder_t *)b)->dev, 0};
     OLOG("QueueInitialize %p", (void *)q); return 1;
@@ -1097,7 +1159,11 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     pthread_mutex_unlock(&g_copy_mu);
     if (cmdlog_env()) LOG("[cmd] EndRecording cb=%p recorded=%p copy=%p ctl=%p", (void *)c, (void *)o->seg, (void *)copy, o->ctl);
     if (totk_life_on() && totk_life_cb_take(c)) { totk_life_log("end cb=%p handle=%p", (void *)c, (void *)copy); totk_life_handle_add((uint64_t)(uintptr_t)copy); }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (chainlog_env()) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
+#else
     if (getenv("TOTK_CHAIN_LOG")) { static int n; if (n++ < 200) guest_chain("EndRecording"); }
+#endif
 #ifdef GAME_BOTW
     if (lo) return (NVNcommandHandle)lo;
     { static uint64_t n; if (n++ < 4) LOG("[cmd] recording without room in its control memory: the handle is the copy itself (kept)"); }
@@ -1745,6 +1811,9 @@ NVN(nvnCommandBufferSetRenderEnableConditional, void, NVNcommandBuffer *c, NVNco
     p_render_cond *r = REC(c, OP_RENDER_COND, p_render_cond); r->mode = (int32_t)m; r->pad = 0; r->addr = a;
 }
 // Rasterizer discard runs vertex work without rasterising; with no transform feedback that is the same as not drawing.
+#if defined(GAME_W3)
+NVN(nvnCommandBufferSetPatchSize, void, NVNcommandBuffer *c, int n) { REC(c, OP_PATCH_SIZE, p_flag)->value = n; }   // tessellation: input vertices per patch (OP_PATCH_SIZE)
+#endif
 NVN(nvnCommandBufferSetRasterizerDiscard, void, NVNcommandBuffer *c, uint32_t e) { REC(c, OP_RASTER_DISCARD, p_flag)->value = B(e) != 0; }
 /* TOTK diagnostic: TOTK_BINDPROG_LOG=<frame_lo>-<frame_hi> prints every BindProgram of those frames with the program object, its
    vertex-stage shader data address and the guest call chain (module+offset), so a program choice can be traced to game code. */
@@ -1756,7 +1825,13 @@ static int diag_env_once_on(void) {
     int v = atomic_load_explicit(&g_diag_env_once, memory_order_relaxed);
     if (v < 0) {
         const char *e = getenv("TOTK_DIAG_ENV_ONCE"); int initial = -1;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        // On by default (upstream 9517487): the range is read once; getenv on every BindProgram cost TotK 26 ms of CPU per
+        // second. TOTK_DIAG_ENV_ONCE=0 or the diag_env_once flag brings back the per-call lookup.
+        int desired = !(e && !strcmp(e, "0"));
+#else
         int desired = e && !strcmp(e, "1");
+#endif
         atomic_compare_exchange_strong(&g_diag_env_once, &initial, desired);
         v = atomic_load_explicit(&g_diag_env_once, memory_order_relaxed);
     }
@@ -2032,7 +2107,17 @@ NVN(nvnCommandBufferCopyTextureToTexture, void, NVNcommandBuffer *c, const NVNte
     p_copy_t2t *o = REC(c, OP_COPY_T2T, p_copy_t2t); o->src = tex_pin(s); o->dst = tex_pin(d);
     copy_view(&o->sv, &o->has_sv, sv); copy_view(&o->dv, &o->has_dv, dv); o->sr = *sr; o->dr = *dr; o->flags = flags;
 }
+#if defined(GAME_AOCX)
+NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 0, 0}; }
+/* Age of Calamity sets it (0, packed) before copying its movie frames into textures; as games/totk's. */
+NVN(nvnCommandBufferSetCopyImageStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 1, 0}; }
+#elif defined(GAME_P5R) || defined(GAME_W3)
+NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 0, 0}; }
+/* SetCopyImageStride (the bytes between 2D slices of a 3D / array copy), as games/totk's and games/aocx's. */
+NVN(nvnCommandBufferSetCopyImageStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 1, 0}; }
+#else
 NVN(nvnCommandBufferSetCopyRowStride, void, NVNcommandBuffer *c, ptrdiff_t st) { REC(c, OP_COPY_STRIDE, p_copy_stride)->stride = st; }
+#endif
 NVN(nvnCommandBufferSetBlendColor, void, NVNcommandBuffer *c, const float *v) { memcpy(REC(c, OP_BLEND_COLOR, p_blend_color)->rgba, v, 16); }
 
 // ---------- 状态对象：就地打包（nvn_obj.h） ----------
@@ -2156,6 +2241,15 @@ static int async_replay(void) {
     return v;
 }
 static void submit_exec(int n, const uint64_t *h, void *ucap);
+#if defined(GAME_P5R) || defined(GAME_W3)
+/* Persona 5 Royal submits from more than one game thread (its Needle renderer and a second queue's thread): the replay
+   state (mtl_sub_begin's open command buffer, the encoders) is one per process, so a second submit arriving while the
+   first replays stopped with "提交重入". Without the translation thread, submissions and presents replay one at a time
+   under this lock, in the order the game threads reach it (with the translation thread its queue already orders them). */
+static pthread_mutex_t g_replay_mu = PTHREAD_MUTEX_INITIALIZER;
+static void replay_lock(void) { pthread_mutex_lock(&g_replay_mu); }
+static void replay_unlock(void) { pthread_mutex_unlock(&g_replay_mu); }
+#endif
 static void present_exec(win_t *o, int idx, double period, const int crop[4], uint64_t frame);
 static void *x_thread(void *unused) {
     (void)unused; pthread_setname_np("totk-translate");
@@ -2272,7 +2366,11 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
 #endif
         return;
     }
+#if defined(GAME_P5R) || defined(GAME_W3)
+    replay_lock(); submit_exec(n, (const uint64_t *)h, NULL); replay_unlock();
+#else
     submit_exec(n, (const uint64_t *)h, NULL);
+#endif
     /* Measurement only, DM_EXP_SUBMIT_WAIT=1: the submit returns once the GPU has finished it, so the game cannot write
        memory this submission still reads (slow; tells a CPU-ahead race from a translation fault). */
     { static int sw = -1; if (sw < 0) { const char *e = getenv("DM_EXP_SUBMIT_WAIT"); sw = e && atoi(e) > 0; if (sw) LOG("【实验】DM_EXP_SUBMIT_WAIT=1：每次提交等 GPU 做完"); }
@@ -2290,7 +2388,11 @@ static void submit_exec(int n, const uint64_t *h, void *ucap) {
         unsigned ops = 0, draws = 0, calls = 0; const uint8_t *p = (const uint8_t *)h[i];
         for (;;) { op_hdr hh; memcpy(&hh, p, sizeof hh); ops++; if (hh.op == OP_DRAW || hh.op == OP_DRAW_IDX) draws++; if (hh.op == OP_CALL) calls++; if (hh.op == OP_END || hh.size < 8 || ops > 1000000) break; p += hh.size; }
         LOG("[cmd] Submit %d/%d handle=%#llx ops=%u draws=%u calls=%u", i, n, (unsigned long long)h[i], ops, draws, calls); }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (chainlog_env()) { static int k; if (k++ < 20) guest_chain("Submit"); }
+#else
     if (getenv("TOTK_CHAIN_LOG")) { static int k; if (k++ < 20) guest_chain("Submit"); }
+#endif
     uint64_t t0 = now_ns(), c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID), i0, y0, s0 = thr_sys_ns(); thr_counts(&i0, &y0);
     /* TOTK diagnostic (TOTK_WATCH_ADDR): submissions in progress, and their start / end times, to line up guest writes with replay */
     atomic_fetch_add(&dm_submit_busy, 1);
@@ -2319,7 +2421,10 @@ static void nvn_nop(void) {}
 // TOTK: entries that would silently drop GPU work (indirect draws/dispatch, downsample, depth bounds test) were removed
 // so a real call stops at the unimplemented stub. WaitSync/WaitEvent rely on in-order replay on the single Metal queue.
 static const char *const g_nops[] = {
+#if defined(GAME_W3)
+#else
     "nvnCommandBufferSetPatchSize",
+#endif
     "nvnCommandBufferWaitSync",
     "nvnCommandBufferSetShaderScratchMemory",
     "nvnCommandBufferWaitEvent",
@@ -2427,12 +2532,28 @@ static void rt_comp_tick(uint64_t period_ns);
 static int g_uncapped;   // TOTK_UNCAPPED configured, see present_cfg; suspended while frame interpolation paces the game (uncapped_now)
 static int g_paced_hz;   // the display-following rate, used instead of UNCAPPED_HZ while interpolation paces the game
 #include "totk_mfx_mode.h"   /* totk_mfx.m: frame interpolation mode of this game frame (TOTK_MFX, key 2) */
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#include "odyssey_mfx.h"
+#endif
 /* TOTK: frame interpolation at 30 fps or at half the refresh rate paces the game itself, so it suspends the uncapped mode;
    the uncapped interpolation mode keeps it. Key 2 cycles the modes at run time (2026-10-16 night). */
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* The leaderboard's pacing (runtime/board_upload.h, as games/totk): no frame lock (the game keeps its own 60 Hz clock and the
+   player picks no cap), and interpolation as the game rate it holds (60+60: 60), 0 when off. Only play without
+   interpolation is ranked. */
+void nvn_board_pacing(int *lock, int *interp) {
+    *lock = 0;
+    *interp = mfx_enabled() == MFX_OFF ? 0 : 60;
+}
+#endif
 static int uncapped_now(void) { int m = mfx_enabled(); return g_uncapped && (m == MFX_OFF || m == MFX_MAX); }
 /* 30+30 on a display whose rate is not a multiple of 30 (the user's 100 Hz): the game is paced by our own clock at exactly
    30 fps instead of by the display link (3 refreshes would be 33 fps); the display link still shows each picture at a refresh. */
 static int mfx_own_clock(void) { return mfx_enabled() == MFX_30 && (g_paced_hz <= 0 || g_paced_hz % 30); }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* Odyssey 60+60 (odyssey_mfx.h): the game keeps its fixed 60 Hz step on our own clock while the screen runs at 120 Hz. */
+static int odyssey_mfx_clock(void) { return mfx_enabled() == MFX_HALF; }
+#endif
 /* Opt-in until live scene/clock validation (Breath of the Wild: on by default, UNCAPPED_INTERVAL_FROM_ENV in nvn_obj.h).
    Only applies to the existing Mac real-time uncapped path; original timing, MetalFX and deterministic tests
    retain the guest interval. GPU/texture lifetime waits are unchanged. */
@@ -2452,7 +2573,13 @@ static void sleep_until_ns(uint64_t dl);
 static uint64_t present_period(const win_t *o);
 static unsigned present_ticks(const win_t *o);
 extern void runtime_frame_step_update(uint64_t now_ns) __attribute__((weak_import));
+#if defined(GAME_AOCX)
+extern void movie_host_tick(void) __attribute__((weak_import));   /* runtime/movie_host.c (shared): the VP9 movies at their own frame rate */
+#elif defined(GAME_P5R) || defined(GAME_W3)
+extern void movie_host_tick(void) __attribute__((weak_import));   /* runtime/movie_host.c: CRI Mana's VP9 movies (nn::movie) at their own frame rate */
+#else
 extern void movie_host_tick(void) __attribute__((weak_import));   /* TOTK runtime/movie_host.c: pre-rendered cutscenes at their own frame rate */
+#endif
 __attribute__((weak)) void dm_main_yield_stats(uint64_t *n, uint64_t *ns) { *n = 0; *ns = 0; }   // 宿主 hle_thread.c 提供真值；图形单测里为 0 | The host's hle_thread.c provides the ground truth; 0 in graphics unit tests
 __attribute__((weak)) uint32_t dm_guest_work_qos(unsigned *count) { if (count) *count = 0; return QOS_CLASS_UNSPECIFIED; }
 extern uint32_t mtl_present_qos(void);
@@ -2472,7 +2599,11 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         static uint64_t rt_period; uint64_t period = present_period(o);
         if (period && rt_period != period) { rt_period = period; set_time_constraint(period); }
         rt_comp_tick(period);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+        if (mtl_link_active() && !uncapped_now() && !mfx_own_clock() && !odyssey_mfx_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
+#else
         if (mtl_link_active() && !uncapped_now() && !mfx_own_clock()) { if (!mtl_link_wait_tick(period ? 2 * period : 33333333ull, present_ticks(o)) && wait) sleep_until_ns(at); }   // DM_PRESENT_LINK：节拍完全跟显示节拍（跑得快就等下一拍，落后立刻走）；自己的 60 Hz 时钟只作等不到节拍时的兜底 | DM_PRESENT_LINK: pacing fully follows the display link (wait for the next display-link tick when running fast, go immediately when behind); our own 60 Hz clock is only the fallback when no display-link tick arrives
+#endif
         else if (wait) sleep_until_ns(at);
     } else {   // DM_DETCLOCK_PACE=1（画面闸门用）：客体时钟按帧走的同时，每帧墙钟不短于一个步长——帧数与游戏内时间确定，后台加载线程每帧至少有一个步长的墙钟可用； | DM_DETCLOCK_PACE=1 (used by the screenshot gate): while the guest clock advances per frame, each frame's wall clock is no shorter than one step -- frame count and in-game time are deterministic, and the background loading thread has at least one step of wall clock available per frame;
                // 机器满载时帧只会更慢、后台得到的墙钟只会更多，所以「消息后第 N 帧」截到的画面与负载无关
@@ -2498,6 +2629,22 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     totk_tl(TL_ACQ_OUT, (uint64_t)*idx, 0);
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
 }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_MK8DX)
+/* NVN 53 (also called by Odyssey 1.3.0): the queue-side acquire. The same wait as nvnWindowAcquireTexture without a
+   sync: it returns once the texture may be drawn into, and every later GPU use of it is ordered after the present copy on
+   the one Metal queue. */
+NVN(nvnQueueAcquireTexture, NVNqueueAcquireTextureResult, NVNqueue *q, NVNwindow *w, int *idx) {
+    (void)q;
+    int ok = h_nvnWindowAcquireTexture(w, NULL, idx) == NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
+    { static int n; win_t *o = (win_t *)w;
+      if (n < 6) { n++; LOG("[nvn] QueueAcquireTexture -> %d (texture serial %llu; swapchain %llu / %llu)", *idx,
+                            (unsigned long long)(*idx >= 0 && *idx < o->ntex ? CTX(o->tex[*idx])->serial : 0),
+                            (unsigned long long)CTX(o->tex[0])->serial, (unsigned long long)(o->ntex > 1 ? CTX(o->tex[1])->serial : 0)); } }
+    return ok ? NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_SUCCESS : NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR;
+}
+#endif
+#else
 #ifdef GAME_BOTW
 /* NVN 53 (Breath of the Wild 1.6.0, botw.md): the queue-side acquire. The same wait as nvnWindowAcquireTexture without a
    sync: it returns once the texture may be drawn into, and every later GPU use of it is ordered after the present copy on
@@ -2511,6 +2658,7 @@ NVN(nvnQueueAcquireTexture, NVNqueueAcquireTextureResult, NVNqueue *q, NVNwindow
                             (unsigned long long)CTX(o->tex[0])->serial, (unsigned long long)(o->ntex > 1 ? CTX(o->tex[1])->serial : 0)); } }
     return ok ? NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_SUCCESS : NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR;
 }
+#endif
 #endif
 
 // 帧边界：每次出图打印 / 落盘本帧各 NVN 函数调用次数
@@ -2564,8 +2712,16 @@ __attribute__((weak)) int dm_thermal_now(void) { return -1; }   // 缺省（Mac�
 // Per-frame ring for the long-frame log (GPU time only arrives 8 frames late, so store first and judge later)
 #define LFN 16
 typedef struct { uint64_t f; double fr, nv, t_s, make_ms, up_mb, up_ms; unsigned pso, lib, up, rup; int ls; } lf_rec;   // ls：这一帧出图时读取画面是否盖着 | ls: whether the loading screen was covering the picture when this frame was presented
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+#include "fps_overlay.h"   // hitch_info: every long frame on the corner panel (shared fps_overlay.c; as games/totk)
+extern void hitch_overlay_note(const hitch_info *h, uint64_t now_ns) __attribute__((weak));
+#endif
 static lf_rec g_lf[LFN];
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+__attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[长帧] %s", what); DM_SP_EVENT("long-frame", "%{public}s", what);   /* public: Instruments shows the text instead of <private> */ }   // 缺省（图形单测）；宿主 diag.c 的强定义补上场景上下文并写 perf.txt | Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
+#else
 __attribute__((weak)) void dm_longframe_note(const char *what) { LOG("[长帧] %s", what); }   // 缺省（图形单测）；宿主 diag.c 的强定义补上场景上下文并写 perf.txt | Default (graphics unit tests); the strong definition in the host's diag.c adds scene context and writes perf.txt
+#endif
 extern void mtl_create_ns(uint64_t *lib_ns, uint64_t *pso_ns); extern uint64_t mtl_upload_bytes(void); extern void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);
 static const char *const g_tname[6] = {"帧时间", "出帧工作", "NVN 提交+出图", "GPU", "翻译层录制期", "翻译层提交期"};
 static void tpush(int k, double v) { g_tw[k][g_tn[k]++ % TWIN] = v; }
@@ -2596,7 +2752,12 @@ static void tsummary(uint64_t frame) {
       for (unsigned i = 0; i < n; i++) { double x = g_pres_iv[i]; if (x < 0) { drop++; discard++; } else if (x > 0) { v[k++] = x; drop += x > 25.0; } }
       task_vm_info_data_t vi; mach_msg_type_number_t vc = TASK_VM_INFO_COUNT; double fp = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &vc) == KERN_SUCCESS ? vi.phys_footprint / 1048576.0 : -1;
       double br = dm_brightness_now();   // footprint / 亮度随上屏行带出：不依赖拍入口观测门（营地局也有） | footprint / brightness are carried on the on-screen present row: does not depend on the tick-entry observation gate (camp runs have it too)
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+      if (k) { qsort(v, k, sizeof *v, dcmp); uint64_t dm_mtl_l3_sample(uint32_t tick);   // Metal 已分配 = MTLDevice.currentAllocatedSize (0p) | Metal allocated (0p)
+               LOG("[nvn] 上屏 至帧 %llu：%u 帧，掉帧 %u（丢弃 %u），p99 %.2f ms；footprint %.0f MiB，Metal 已分配 %llu MiB；亮度 %.2f；温控 %d", frame, k + discard, drop, discard, v[(k * 99) / 100 < k ? (k * 99) / 100 : k - 1], fp, (unsigned long long)(dm_mtl_l3_sample(0) >> 20), br, dm_thermal_now()); }
+#else
       if (k) { qsort(v, k, sizeof *v, dcmp); LOG("[nvn] 上屏 至帧 %llu：%u 帧，掉帧 %u（丢弃 %u），p99 %.2f ms；footprint %.0f MiB；亮度 %.2f；温控 %d", frame, k + discard, drop, discard, v[(k * 99) / 100 < k ? (k * 99) / 100 : k - 1], fp, br, dm_thermal_now()); }
+#endif
       g_presn = 0; }
     { static uint64_t pi, pc, pd, pf; uint64_t ci = atomic_load(&g_cum_sub_instr), cc = atomic_load(&g_cum_sub_cpu_ns), ps_, dr_; mtl_stats(&ps_, &dr_);   // 翻译层 | translation layer
       if (pf && frame > pf && dr_ > pd) LOG("[nvn] 翻译 至帧 %llu：每次绘制 %.0f 条指令，每帧提交 %.2f M 条 / CPU %.3f ms，每帧绘制 %.0f", frame,
@@ -2723,7 +2884,14 @@ void set_time_constraint_comp_x(uint64_t period_ns, uint64_t comp_ns) {
     LOG("[nvn] 翻译线程时间约束策略（周期 %.3f ms、计算 %.3f ms）%s", period_ns / 1e6, comp_ns / 1e6, kr == KERN_SUCCESS ? "已设" : "设置失败");
 }
 static int rt_comp_fixed_ms(void) { static int v = -2; if (v == -2) { const char *e = getenv("DM_RT_COMP"); v = e && *e && strcmp(e, "auto") ? atoi(e) : -1; } return v; }   // −1 = auto
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* The fixed value; in auto mode the computation declared so far, and auto's starting value of 2 ms only the first time
+   (upstream c5d8671, from nxnative 04ea8f8: resetting to 2 ms at each period change under-declared the thread until the
+   next p90 window and moved the game to the efficiency cores). */
+static void set_time_constraint(uint64_t period_ns) { int f = rt_comp_fixed_ms(); set_time_constraint_comp(period_ns, f > 0 ? (uint64_t)f * 1000000ull : g_rt_comp_ms > 0 ? (uint64_t)(g_rt_comp_ms * 1e6) : 2000000ull); }   // 首次：固定值，或 auto 的起始值 2 ms | first time: the fixed value, or auto's starting value of 2 ms
+#else
 static void set_time_constraint(uint64_t period_ns) { int f = rt_comp_fixed_ms(); set_time_constraint_comp(period_ns, f > 0 ? (uint64_t)f * 1000000ull : 2000000ull); }   // 首次：固定值，或 auto 的起始值 2 ms | first time: the fixed value, or auto's starting value of 2 ms
+#endif
 // 每帧在取图处调：记本线程自上次以来的 CPU 时间；auto 模式下按 p90 重新声明
 // Called every frame at acquire: records this thread's CPU time since the last call; in auto mode re-declares based on p90
 static void rt_comp_tick(uint64_t period_ns) {
@@ -2763,16 +2931,40 @@ static int uncapped_cap(int scr) {
     return v < 30 ? 30 : v > UNCAPPED_HZ ? UNCAPPED_HZ : v;
 }
 void nvn_present_config(int hz, int display_mode) { g_hz = g_paced_hz = hz; g_display_mode = display_mode; }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+/* The game's rate follows the window's screen only when nothing fixed it: no DM_PRESENT_HZ (Odyssey sets 60,
+   runtime/system_services.c) and real-time pacing on. The display link range and the cadence window read
+   mtl_display_hz() at every use, so after a move to a screen with another rate (or when the first present came before
+   the frontend sampled one: mtl_display_hz() is 0 until the first front_sync_drawable) the game's rate catches up. */
+static int g_hz_follows;
+static void present_follow_display(void) {
+    int scr = mtl_display_hz();
+    if (scr <= 0 || scr == g_paced_hz) return;
+    LOG("[nvn] window screen %d -> %d Hz: game rate follows%s", g_paced_hz, scr, g_uncapped ? " (uncapped ceiling too)" : "");
+    g_paced_hz = scr; g_hz = g_uncapped ? uncapped_cap(scr) : scr;
+}
+#endif
 static void present_cfg(const win_t *o) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (g_hz >= 0) { if (g_hz_follows) present_follow_display(); return; }
+#else
     if (g_hz >= 0) return;
+#endif
     // 有窗口仍缺省 display 间隔模式；无窗口缺省 game 模式。环境变量可覆盖固定 60 Hz。
     // With a window the default is still display interval mode; without a window the default is game mode. Environment variables can override the fixed 60 Hz.
     int scr = mtl_display_hz();
     const char *e = getenv("DM_PRESENT_HZ"), *rt = getenv("TOTK_REALTIME");
     int realtime = !(rt && !strcmp(rt, "0"));
     g_hz = g_paced_hz = e ? atoi(e) : (realtime && scr > 0 ? scr : 60);
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    g_hz_follows = !e && realtime;
+    { const char *u = getenv("TOTK_UNCAPPED");
+      /* Odyssey has no verified variable-frame-rate patch. Keep the game's own pacing by default. */
+      g_uncapped = !e && realtime && u && !strcmp(u, "1") && g_hz < UNCAPPED_HZ; }
+#else
     { const char *u = getenv("TOTK_UNCAPPED"), *f60 = getenv("TOTK_FPS60");   // the original 30-frame mode needs fixed pacing; MetalFX interpolation suspends it while on (uncapped_now)
       g_uncapped = !e && realtime && !(u && !strcmp(u, "0")) && !(f60 && !strcmp(f60, "0")) && g_hz < UNCAPPED_HZ; }
+#endif
     if (g_uncapped) { g_hz = uncapped_cap(scr); LOG("[nvn] 不限帧率（TOTK_UNCAPPED，默认开；=0 关）：不等显示器刷新，自己的时钟上限 %d 帧（TOTK_UNCAPPED_HZ）；显示器 %d Hz 每次刷新显示最新一帧%s", g_hz, scr,
                                        mfx_enabled() ? "（补帧开着时暂停：每两次刷新一帧）" : "（补帧打开时暂停，2 键）"); }
     if (!g_hz) LOG("[nvn] 【警告】DM_PRESENT_HZ=0：不限帧率，帧节奏非真机，界面逻辑可能偏离（仅供性能剖析，不能用于判据 / 对拍）");
@@ -2806,18 +2998,32 @@ static uint64_t present_period(const win_t *o) {
     unsigned itv = present_ticks(o); int m = mfx_enabled(), hz = g_uncapped && !uncapped_now() ? g_paced_hz : g_hz;
     { static int was = -1; if (was >= 0 && m != was)
         LOG("[nvn] 出图节拍切换：%s", m == MFX_30 ? (mfx_own_clock() ? "补帧 30+30：游戏按自己的时钟每秒 30 帧" : "补帧 30+30：跟随显示器，每秒 30 帧") :
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+                                    m == MFX_HALF ? "补帧 60+60：游戏按自己的时钟每秒 60 帧，120 Hz 屏每次刷新一张" :
+#else
                                     m == MFX_HALF ? "补帧 刷新率一半：跟随显示器、每两次刷新一帧" :
+#endif
                                     m == MFX_MAX ? (g_uncapped ? "补帧 不限帧：不限帧率，每帧补一帧" : "补帧 不限帧：按游戏的出图间隔，每帧补一帧") :
                                     g_uncapped ? "补帧关：不限帧率" : "补帧关：按游戏的出图间隔"); was = m; }
     if (m == MFX_30) return 1000000000ull / 30;   /* exactly 30 fps, by display ticks or by our own clock */
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    if (m == MFX_HALF) return odyssey_frame_period();   /* 60+60: two ticks of DM_PRESENT_HZ=60 would halve the game speed */
+#endif
     return hz > 0 ? (uint64_t)itv * 1000000000ull / (uint64_t)hz : 0;
 }
 /* Exercise production policy, including the shrine's interval=2 and the
    legacy 30 FPS path. No sleep, present or GPU allocation is involved. */
 void dm_nvn_probe_present_interval(void) {
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    int saved_hz = g_hz, saved_display = g_display_mode, saved_uncapped = g_uncapped, saved_follows = g_hz_follows;
+#else
     int saved_hz = g_hz, saved_display = g_display_mode, saved_uncapped = g_uncapped;
+#endif
     int saved_flag = atomic_load(&g_uncapped_interval), checked = 0;
     const char *neg = getenv("TOTK_PROBE_NEGATIVE");
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    g_hz_follows = 0;   // the cases below set the rate themselves
+#endif
     for (int hz = 60; hz <= 120; hz += 60) for (int uncapped = 0; uncapped < 2; uncapped++)
     for (int display = 0; display < 2; display++) for (int on = 0; on < 2; on++)
     for (int interval = -1; interval <= 3; interval++) {
@@ -2828,20 +3034,63 @@ void dm_nvn_probe_present_interval(void) {
             die("present interval probe: effective pacing differs from expected");
         checked++;
     }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    /* The window moves between screens (forced rate; the probe has no window). A rate nothing fixed follows the screen
+       at the next present; DM_PRESENT_HZ (Odyssey's 60) keeps it. Negative control 40: the rate never follows. */
+    { extern void mtl_display_hz_force(int hz);
+      const int follows[] = {1, 1, 0}, screen[] = {120, 60, 120}, expect[] = {120, 60, 60}, paced = g_paced_hz;
+      g_display_mode = 0; g_uncapped = 0; g_hz = g_paced_hz = 60;
+      for (int i = 0; i < 3; i++) {
+          win_t w = {.interval = 1}; g_hz_follows = follows[i] && !(neg && atoi(neg) == 40); mtl_display_hz_force(screen[i]);
+          if (present_period(&w) != 1000000000ull / expect[i] || g_hz != expect[i] || g_paced_hz != expect[i])
+              die("present interval probe: the game's rate must follow the window's screen unless DM_PRESENT_HZ fixed it");
+          checked++;
+      }
+      mtl_display_hz_force(0); g_paced_hz = paced; }
+    /* Odyssey frame interpolation (key 2 / flag mfx_interp, taken over at the frame boundary): every request means 60+60,
+       which runs only on a 120 Hz window screen with Metal 4 FX (odyssey_mfx.h). The game then keeps a 1/60 s period on
+       our own clock, whatever the configured rate; elsewhere the request stays off and the pacing above applies. The
+       screen rate is forced (the probe has no window). Negative control 41: the 120 Hz screen is never forced. */
+    extern void mfx_set(int mode); extern int mfx_latch(void); extern void mtl_display_hz_force(int hz);
+#else
     /* Frame interpolation modes (key 2 / flag mfx_interp, taken over at the frame boundary). Half the refresh rate: two
        display ticks per game frame at the display rate, also when the uncapped mode is configured (suspended). 30+30:
        exactly 1/30 s, by display ticks where the rate is a multiple of 30 and by our own clock otherwise (100 Hz).
        Uncapped interpolation: the same pacing as without interpolation. Negative control 20: the request is never taken
        over, so the uncapped pacing stays and the half-rate check fails. */
     extern void mfx_set(int mode); extern int mfx_latch(void);
+#endif
     int saved_paced = g_paced_hz, saved_mfx = mfx_enabled();
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    mfx_set(MFX_HALF);
+    mtl_display_hz_force(60); mfx_latch();
+    for (int interval = -1; interval <= 3; interval++) {   // a 60 Hz screen keeps the request off: pacing as without it
+        win_t w = {.interval = interval}; g_paced_hz = g_hz = 60; g_display_mode = 0; g_uncapped = 0;
+        unsigned expected = interval <= 0 ? 1u : (unsigned)interval;
+        if (mfx_enabled() || odyssey_mfx_clock() || present_period(&w) != (uint64_t)expected * 1000000000ull / 60)
+            die("present interval probe: 60+60 must stay off on a 60 Hz screen");
+#else
     mfx_set(MFX_HALF); if (!(neg && atoi(neg) == 20)) mfx_latch();
     for (int uncapped = 0; uncapped < 2; uncapped++) for (int interval = -1; interval <= 3; interval++) {
         win_t w = {.interval = interval}; g_paced_hz = 100; g_hz = uncapped ? UNCAPPED_HZ : 100; g_display_mode = 0; g_uncapped = uncapped;
         if (present_ticks(&w) != 2 || present_period(&w) != 2 * 1000000000ull / 100 || uncapped_now() || mfx_own_clock())
             die("present interval probe: frame interpolation must pace two display ticks at the display rate");
+#endif
         checked++;
     }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    mtl_display_hz_force(neg && atoi(neg) == 41 ? 60 : 120); mfx_latch();
+    if (mfx_enabled() == MFX_HALF || (neg && atoi(neg) == 41)) {
+        for (int uncapped = 0; uncapped < 2; uncapped++) for (int interval = -1; interval <= 3; interval++) {
+            win_t w = {.interval = interval}; g_paced_hz = 60; g_hz = uncapped ? UNCAPPED_HZ : 60; g_display_mode = 0; g_uncapped = uncapped;
+            if (present_period(&w) != odyssey_frame_period() || uncapped_now() || !odyssey_mfx_clock())
+                die("present interval probe: 60+60 must keep the 60 Hz game step on our own clock");
+            checked++;
+        }
+    } else LOG("[present-interval] 60+60 not supported by this GPU (Metal 4 FX): its pacing cases skipped");
+    mfx_set(saved_mfx); mfx_latch(); mtl_display_hz_force(0);
+    g_hz = saved_hz; g_paced_hz = saved_paced; g_display_mode = saved_display; g_uncapped = saved_uncapped; g_hz_follows = saved_follows;
+#else
     mfx_set(MFX_30); mfx_latch();
     const int rates[] = {60, 100, 120, 144}; const unsigned ticks30[] = {2, 3, 4, 5};
     for (int r = 0; r < 4; r++) for (int uncapped = 0; uncapped < 2; uncapped++) {
@@ -2861,6 +3110,7 @@ void dm_nvn_probe_present_interval(void) {
     }
     mfx_set(saved_mfx); mfx_latch();
     g_hz = saved_hz; g_paced_hz = saved_paced; g_display_mode = saved_display; g_uncapped = saved_uncapped;
+#endif
     atomic_store(&g_uncapped_interval, saved_flag);
     LOG("[present-interval] %d pacing cases passed", checked);
 }
@@ -2877,6 +3127,9 @@ static void present_exec(win_t *o, int idx, double period, const int crop[4], ui
 NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     NVN_BLOCKING();
     (void)q; win_t *o = (win_t *)w; o->presents++;
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+    DM_SP_EVENT("present", "frame %llu", (unsigned long long)o->presents);   // Odyssey: frame boundaries for Instruments
+#endif
     totk_tl_frame(o->presents); totk_tl(TL_PRES_IN, (uint64_t)idx, 0);
     if (runtime_frame_step_update) runtime_frame_step_update(now_ns());
     if (movie_host_tick) movie_host_tick();
@@ -2905,7 +3158,11 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         j.frame = g_frame + 1;   // dump_frame below advances g_frame before mtl_set_frame
         uint64_t no = x_push(&j);
         if (idx >= 0 && idx < 4) { g_xp_win = o; g_xp_job[idx] = no; }
+#if defined(GAME_P5R) || defined(GAME_W3)
+    } else { replay_lock(); present_exec(o, idx, present_period(o) / 1e9, o->crop, 0); replay_unlock(); }
+#else
     } else present_exec(o, idx, present_period(o) / 1e9, o->crop, 0);
+#endif
     atomic_fetch_add(&g_nvn_ns, now_ns() - t0);
     uint64_t f = g_frame, ps, dr; mtl_stats(&ps, &dr);
     trow(f, "@present_guest_ticks", o->interval);
@@ -2980,6 +3237,13 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
           // "Long" is relative to recent conditions: when running steadily at 30 fps (menus / windowless host) or under sustained overload, every frame is > 20 ms; those are not long frames and must not flood the log - a frame has to be 40% above the sliding mean of the last 16 frames to count
           static double ef = 16.7, eg = 8; int lf = r->fr > 20.0 && r->fr > 1.4 * ef, lg = g > 16.7 && g > 1.3 * eg;
           if (r->f == f - 8) { ef += ((r->fr < 3 * ef ? r->fr : 3 * ef) - ef) / 16; eg += ((g < 3 * eg ? g : 3 * eg) - eg) / 16; }
+#if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
+          if (r->f == f - 8 && f - 8 > 0 && (lf || lg) && hitch_overlay_note) {   // every long frame on the panel too ("FPS 全信息", as games/totk)
+              const lf_rec *pv = &g_lf[(f - 9) % LFN];
+              hitch_info h = {r->t_s, r->fr, r->nv, g, r->make_ms, r->up_ms, r->up_mb, r->pso, r->lib, r->up, r->rup, r->ls || (f >= 9 && pv->f == f - 9 && pv->ls)};
+              hitch_overlay_note(&h, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));   // the panel's clock (nvn_mtl.m shader_overlay_prepare)
+          }
+#endif
           if (on && r->f == f - 8 && f - 8 > 0 && (lf || lg)) { char b[512];
               snprintf(b, sizeof b, "帧 %llu（%.2f s）整帧 %.1f ms，提交+出图 %.1f ms，GPU %.1f ms；新建管线 %u 条 + 着色器库 %u 个共 %.1f ms；上传贴图 首传 %u 张 + 重传 %u 次 %.1f MB / %.1f ms",
                        (unsigned long long)r->f, r->t_s, r->fr, r->nv, g, r->pso, r->lib, r->make_ms, r->up, r->rup, r->up_mb, r->up_ms);
