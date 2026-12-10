@@ -237,7 +237,7 @@ class PipelineArchive(unittest.TestCase):
                 # Metal's archive builder needs a cache folder of the binary's own (totk_pipeline_archive_folders.h): a bundle id
                 make = (ROOT / 'games' / game / 'Makefile').read_text()
                 self.assertIn('GAME_INFO := -Wl,-sectcreate,__TEXT,__info_plist,runtime/game_info.plist', make)
-                self.assertRegex(make, rf'xcrun clang (\$\(MACOS_MIN\) )?-std=c11 \$\(NATIVE_OPT\) \$\(GAME_INFO\)')
+                self.assertRegex(make, rf'xcrun clang (\$\(GAME_DEFINE\) )?(\$\(MACOS_MIN\) )?-std=c11 \$\(NATIVE_OPT\) \$\(GAME_INFO\)')
                 self.assertIn(f'org.macnativegames.{game}-native', (ROOT / 'games' / game / 'runtime/game_info.plist').read_text())
         self.assertIn("'game_info.plist'", SHARED_BUILD.read_text().split('mac_only: tuple = ')[1].split('\n')[0], 'not an app resource')
 
