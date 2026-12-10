@@ -21,7 +21,6 @@ dread/third_party/d2r/structck.py
 dread/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 dread/third_party/d2r_gfx/gfx/tex/gen_bctc_msl.py
 eow/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
-fefw/runtime/gamepad_game.h
 fefw/scripts/extract_app_icon.py
 fefw/scripts/locate_shaders.py
 fefw/scripts/ns2_rekey.py
@@ -55,8 +54,6 @@ odyssey/third_party/d2r_gfx/gfx/nvn/totk_shader_rt.h
 odyssey/third_party/totk-scripts/prepare_shader_seed.py
 oot/ios/tools/device_pipelines.py
 oot/ios/tools/install_device.py
-oot/runtime/contrib_tab.h
-oot/runtime/vpool_probe.m
 oot/scripts/extract_app_icon.py
 oot/scripts/extract_shared_fonts.py
 oot/scripts/install_texture_pack.py
@@ -105,9 +102,6 @@ tomodachi/tools/rewrite_modules.py
 tomodachi/tools/runtime_preflight.py
 totk/ios/tools/device_pipelines.py
 totk/ios/tools/install_device.py
-totk/runtime/contrib_tab.h
-totk/runtime/gamepad_game.h
-totk/runtime/vpool_probe.m
 totk/scripts/extract_update_romfs.py
 totk/scripts/install_texture_pack.py
 totk/scripts/locate_shaders.py
