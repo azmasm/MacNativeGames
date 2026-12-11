@@ -13,6 +13,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from game_build import game_define  # noqa: E402  a file as a game compiles it (unification)
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 GFX = ROOT / 'games/totk/third_party/d2r_gfx/gfx'
 SHARED_TEX = ROOT / 'shared/third_party/d2r_gfx/gfx/tex'
@@ -27,7 +30,7 @@ class GobOrderProbe(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.binary = pathlib.Path(cls.tmp.name) / 'gob-order'
-        args = ['xcrun', 'clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations', '-fobjc-arc',
+        args = ['xcrun', 'clang', *game_define('totk'), '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-declarations', '-fobjc-arc',
                 '-I', str(GFX / 'nvn'), '-I', str(GFX / 'tex'), str(ROOT / 'tests/gob_order_probe.m'),
                 str(GFX / 'nvn/nvn_tex.c'), str(GFX / 'tex/nvn_deswizzle.c'), str(GFX / 'tex/nvn_deswizzle_gpu.m'),
                 '-framework', 'Foundation', '-framework', 'Metal', '-o', str(cls.binary)]
