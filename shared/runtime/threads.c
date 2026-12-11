@@ -603,6 +603,23 @@ static int64_t block_inner(thr_t *t, int kind, int64_t ns);
 #endif
 static thr_t *g_core_owner[NCORE];
 static thr_t *g_core_wait;
+/* A yield takes G only when a thread waits for a core (2026-12-11). Horizon's yield hands the core to a waiting thread of
+   equal or higher priority and, with none waiting, does nothing; the game's workers poll with runs of yields (Tears of
+   the Kingdom NS2: 12 workers, its main thread's first leaf function was __psynch_mutexwait), and every yield took G, the
+   lock of every core hand-over, wait and wake. The look is racy, as the spin waits' (g_core_wait changes only under G): a
+   waiter queued just after it is seen at the next yield, as one queued just after the lock was let go always was.
+   TOTK_YIELD_LOCK=1 takes G at every yield again, to compare ("flag yield_lock 1" where the scheduler takes flags). */
+static int g_yield_lock = -1;
+static int yield_takes_lock(void) {
+    int every = __atomic_load_n(&g_yield_lock, __ATOMIC_RELAXED);
+    if (every < 0) {
+        const char *e = getenv("TOTK_YIELD_LOCK");
+        every = e && !strcmp(e, "1");
+        if (every) fprintf(stderr, "[threads] TOTK_YIELD_LOCK=1: a yield takes the scheduler lock every time\n");
+        __atomic_store_n(&g_yield_lock, every, __ATOMIC_RELAXED);
+    }
+    return every || __atomic_load_n(&g_core_wait, __ATOMIC_RELAXED) != NULL;
+}
 #if defined(GAME_MVDK) || defined(GAME_WONDER)
 static uint64_t g_core_wait_all_ns, g_core_wait_all_n;   // all guest threads' waits in core_take (holding G; dm_core_wait_stats)
 #elif defined(GAME_LM3) || defined(GAME_ORI) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN)
@@ -2255,6 +2272,12 @@ int runtime_thread_flag(const char *name, int v) {
     if (!strcmp(name, "thread_cpu")) { thread_cpu_start(v); return 1; }   /* every thread's CPU over the next v s (thread_cpu.h) */
     if (!strcmp(name, "cpu_profile")) { cpu_profile_start(v); return 1; }   /* and the functions it went to (thread_cpu.h cprof_*) */
 #endif
+    if (!strcmp(name, "yield_lock")) {   /* 1: a yield takes G every time, as before 2026-12-11; 0: only when a thread waits for a core */
+        __atomic_store_n(&g_yield_lock, v != 0, __ATOMIC_RELAXED);
+        fprintf(stderr, "[threads] [flag] yield_lock = %d (a yield takes the scheduler lock %s)\n", v != 0,
+                v ? "every time" : "only when a thread waits for a core");
+        return 1;
+    }
 #ifdef GAME_BOTW
     if (!strcmp(name, "kick_filter")) {
         atomic_store(&g_kick_filter, v != 0);
@@ -3358,10 +3381,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -3809,10 +3835,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -4207,10 +4236,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -4611,10 +4643,13 @@ int svc_thread(int num, uint64_t *regs) {
         else {   // 让出（0 / -1 / -2）。主线程的让出次数与耗时记账：游戏渲染任务图「等全部做完」是纯轮询 + 让出（main+0x15ee898），量它占一帧多少 | Yield (0 / -1 / -2). Count and time of the main thread's yields are recorded: the game's render task graph "wait for everything to finish" is pure polling + yield (main+0x15ee898); measure how much of a frame it takes
             thr_t *me = (g_keythr ? pthread_getspecific(g_keythr) : NULL);
             uint64_t y0 = now_ns();
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             if (!give) sched_yield();
             if (me && me->handle == 0x1001) { g_main_yield_ns += now_ns() - y0; g_main_yield_n++; }
         }
@@ -5010,10 +5045,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -5420,10 +5458,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -5881,10 +5922,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -6287,10 +6331,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -6747,10 +6794,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -7216,10 +7266,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -7638,10 +7691,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
@@ -8096,10 +8152,13 @@ int svc_thread(int num, uint64_t *regs) {
             uint64_t y0 = now_ns();
             if (me && me->nsvc != me->yrun_svc + 1) me->yrun_ns = y0;   // another SVC since the last yield: a new run
             if (me) me->yrun_svc = me->nsvc;
-            pthread_mutex_lock(&G);   // Horizon yield: hand the core to a waiting thread of equal or higher priority
-            int give = 0; for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
-            if (give) { core_put(me); core_take(me); }
-            pthread_mutex_unlock(&G);
+            int give = 0;   // Horizon yield: hand the core to a waiting thread of equal or higher priority
+            if (yield_takes_lock()) {   // only when a thread waits for a core
+                pthread_mutex_lock(&G);
+                for (thr_t *w = g_core_wait; w && !give; w = w->cnext) give = me->cur_core >= 0 && core_allowed(w, me->cur_core) && w->prio <= me->prio;
+                if (give) { core_put(me); core_take(me); }
+                pthread_mutex_unlock(&G);
+            }
             uint64_t backoff = !give && me ? yield_backoff_ns(y0 - me->yrun_ns) : 0;
             if (backoff) {   // a long poll: sleep with the core given up, as SleepThread(ns) does
                 pthread_mutex_lock(&G); core_put(me); pthread_mutex_unlock(&G);
