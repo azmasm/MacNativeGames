@@ -46,7 +46,8 @@ static uint32_t gob_off(uint32_t x, uint32_t y, unsigned switch2) {
 #endif
 
 uint64_t nvn_bl_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, uint32_t rows, unsigned th, unsigned td) {
-#if defined(GAME_ACNH) || defined(GAME_AOCX) || defined(GAME_EOW) || defined(GAME_FEFW) || defined(GAME_MJ2013) || defined(GAME_MK8DX) || defined(GAME_ODYSSEY) || defined(GAME_OOT) || defined(GAME_P5R) || defined(GAME_TOTK_RT) || defined(GAME_W3)
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER) || defined(GAME_XC3) || defined(GAME_XCX)
+#else
     return nvn_bl_offset_order(x, y, z, row_bytes, rows, th, td, 0);
 }
 
@@ -60,10 +61,10 @@ uint64_t nvn_bl_offset_order(uint32_t x, uint32_t y, uint32_t z, uint32_t row_by
          + (y / (8 * bh)) * gobs_x * block                             // 第几行块 | which block row
          + (x / 64) * block                                            // 第几列块 | which block column
          + ((z % bd) * bh + (y % (8 * bh)) / 8) * 512ull               // 块内第几个 GOB | which GOB within the block
-#if defined(GAME_ACNH) || defined(GAME_AOCX) || defined(GAME_EOW) || defined(GAME_FEFW) || defined(GAME_MJ2013) || defined(GAME_MK8DX) || defined(GAME_ODYSSEY) || defined(GAME_OOT) || defined(GAME_P5R) || defined(GAME_TOTK_RT) || defined(GAME_W3)
-         + gob_off(x, y, switch2);
-#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER) || defined(GAME_XC3) || defined(GAME_XCX)
          + gob_off(x, y);
+#else
+         + gob_off(x, y, switch2);
 #endif
 }
 
@@ -110,10 +111,10 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
             uint8_t *row = lin + ((size_t)z * rows + y) * pitch;
             for (uint32_t x = 0; x < row_bytes; x += 16) {             // 16 字节一段：GOB 内 16 字节连续，且整除所有块宽 | 16-byte segments: 16 bytes are contiguous within a GOB, and 16 divides all block widths
                 uint32_t n = row_bytes - x < 16 ? row_bytes - x : 16;
-#if defined(GAME_ACNH) || defined(GAME_AOCX) || defined(GAME_EOW) || defined(GAME_FEFW) || defined(GAME_MJ2013) || defined(GAME_MK8DX) || defined(GAME_ODYSSEY) || defined(GAME_OOT) || defined(GAME_P5R) || defined(GAME_TOTK_RT) || defined(GAME_W3)
-                uint8_t *p = bl + nvn_bl_offset_order(x, y, z, row_bytes, rows, th, td, d->gob_switch2);
-#else
+#if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_KIRBY) || defined(GAME_LM3) || defined(GAME_MVDK) || defined(GAME_ORI) || defined(GAME_OT0) || defined(GAME_PLA) || defined(GAME_PSV) || defined(GAME_SSBU) || defined(GAME_TMNT) || defined(GAME_TOMODACHI) || defined(GAME_UNICORN) || defined(GAME_WONDER) || defined(GAME_XC3) || defined(GAME_XCX)
                 uint8_t *p = bl + nvn_bl_offset(x, y, z, row_bytes, rows, th, td);
+#else
+                uint8_t *p = bl + nvn_bl_offset_order(x, y, z, row_bytes, rows, th, td, d->gob_switch2);
 #endif
                 if (to_linear) memcpy(row + x, p, n); else memcpy(p, row + x, n);
             }
