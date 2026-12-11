@@ -8513,6 +8513,7 @@ __attribute__((weak)) uint64_t runtime_account_lock_owner(void) { return 0; }   
 __attribute__((weak)) void runtime_hle_describe(unsigned i, char *out, size_t n) { snprintf(out, n, "wrapper %u", i); }   // hle_stack.c names it
 #if defined(GAME_ALC) || defined(GAME_BY3) || defined(GAME_DREAD) || defined(GAME_EOW) || defined(GAME_XCX) || defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
+__attribute__((weak)) void *runtime_symbol(const char *name) { (void)name; return NULL; }   // loader.c; the thread probes link threads.c without it (flag thread_cpu then reads no game thread names)
 
 /* ---------- flag thread_cpu <seconds>: every thread's CPU over the next seconds (thread_cpu.h; user 2026-12-11: "记录清楚
    cpu gpu 各种成本 详细记录") ----------
