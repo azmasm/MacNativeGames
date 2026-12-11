@@ -25,6 +25,12 @@ uint64_t nvn_bl_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, u
 int nvn_swizzle_region(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_t z, uint32_t x0, uint32_t y0,
                        uint32_t wb, uint32_t hb, const void *src, size_t src_row, void *storage);
 #endif
+#if defined(GAME_ACNH) || defined(GAME_AOCX) || defined(GAME_EOW) || defined(GAME_FEFW) || defined(GAME_MJ2013) || defined(GAME_MK8DX) || defined(GAME_ODYSSEY) || defined(GAME_OOT) || defined(GAME_P5R) || defined(GAME_TOTK_RT) || defined(GAME_W3)
+// The same in a chosen order inside the GOB: switch2 0 = the Tegra X1's (what nvn_bl_offset uses), 1 = the Switch 2's. A
+// texture's own is nvn_texdesc.gob_switch2 (nvn_tex.h); nvn_deswizzle / nvn_swizzle follow it.
+uint64_t nvn_bl_offset_order(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, uint32_t rows, unsigned tileH, unsigned tileD,
+                             unsigned switch2);
+#endif
 
 int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer,
                        uint32_t *row_bytes, uint32_t *rows, uint32_t *slices,
