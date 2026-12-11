@@ -1,15 +1,20 @@
 """Every port's runtime_romfs_entry_type finds a folder asked with one trailing '/' (Wwise asks
 GetEntryType("rom:/.../GeneratedSoundBanks/Switch/") and loads no bank when it is not found), while a file asked that way
 is never reported as a folder. The port's own rom_path and runtime_romfs_entry_type are compiled against a synthetic index of two
-names; no game files or keys."""
+names; no game files or keys. Most ports link shared/runtime/romfs.c, so each is read as that game compiles it
+(game_build.game_view)."""
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+
+from game_build import game_define, game_view  # noqa: E402
 
 PRELUDE = r'''
 #include <stdatomic.h>
@@ -33,6 +38,15 @@ static uint64_t file_index(const char *p) { for (uint64_t i = 0; i < file_count;
 static int folder_exists(const char *dir) { for (uint64_t i = 0; i < file_count; i++) if (!strncmp(names[i], dir, strlen(dir))) return 1; return 0; }
 static void runtime_fs_init(void) {}
 int runtime_romfs_owns(const char *path) { return path && !strncmp(path, "rom:", 4); }
+'''
+
+# games/totk keeps the mounted names in a table of its own (romfs_mounts.h)
+MOUNTS = r'''
+#include <pthread.h>
+#include "ROMFS_MOUNTS_H"
+static RomfsMounts rom_mounts;
+static pthread_rwlock_t rom_mounts_lock = PTHREAD_RWLOCK_INITIALIZER;
+__attribute__((constructor)) static void mount(void) { romfs_mounts_add(&rom_mounts, "rom"); }
 '''
 
 MAIN = r'''
@@ -87,17 +101,19 @@ class RomfsEntryTypeFolder(unittest.TestCase):
             for romfs in found:
                 game = romfs.parent.parent.name
                 with self.subTest(game=game):
-                    text = romfs.read_text()
+                    text = game_view(game, romfs)
                     rom_path = function(text, 'static const char *rom_path(const char *path) {')
                     entry_type = function(text, 'unsigned runtime_romfs_entry_type(int *out,const char *path) {')
                     self.assertIsNotNone(rom_path, 'rom_path')
                     self.assertIsNotNone(entry_type, 'runtime_romfs_entry_type')
                     source = Path(directory) / f'{game}.c'
-                    source.write_text(PRELUDE.replace('ROMFS_PATH_H', str(romfs.parent / 'romfs_path.h'))
+                    mounts = romfs.parent / 'romfs_mounts.h'
+                    table = MOUNTS.replace('ROMFS_MOUNTS_H', str(mounts)) if mounts.is_file() else ''
+                    source.write_text(PRELUDE.replace('ROMFS_PATH_H', str(romfs.parent / 'romfs_path.h')) + table
                                       + rom_path + entry_type + MAIN)
                     executable = Path(directory) / game
                     build = subprocess.run([compiler, '-std=c11', '-Wall', '-Wno-unused-function',
-                                            '-Wno-unused-variable', '-DGAME_FEFW=1', str(source), '-o', str(executable)],
+                                            '-Wno-unused-variable', *game_define(game), str(source), '-o', str(executable)],
                                            capture_output=True, text=True, timeout=60)
                     self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
                     result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
