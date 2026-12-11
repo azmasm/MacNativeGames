@@ -7498,6 +7498,8 @@ static int g_vr_cam_taken;   // VR head look: this frame's camera was asked for 
    frame at the present: the G-buffer-like passes (3+ colour targets and a 32-bit depth of the same size) in order, the
    one whose camera VR took (and that camera's vertical view), the player's body drawn in colour passes */
 int g_vr_camtake = 1;   // "flag vr_camtake 0" (diagnostic): VR takes no camera from the G-buffer pass
+static int g_camlog_taken;   // TOTK_MFX_CAMLOG with MetalFX off: this frame's G-buffer pass was found (reset at the present)
+static int camlog_on(void) { static int on = -1; if (on < 0) on = getenv("TOTK_MFX_CAMLOG") != NULL; return on; }
 int g_vr_framelog = -1; static char g_fl_passes[256]; static int g_fl_npass, g_fl_cam_pass = -1, g_fl_body, g_fl_body_any, g_fl_allpass, g_fl_t1; static float g_fl_cam_fov = -1;
 static void mfx_pass_setup(MTL4RenderPassDescriptor *pd) {
     canvas_learn(pd);
@@ -7527,9 +7529,20 @@ static void mfx_pass_setup(MTL4RenderPassDescriptor *pd) {
     }
 }
 /* TOTK_MFX: vertex shaders of the game's UI (layout panes, text, icons, the minimap); the first draw into the canvas with
-   one of them ends the scene. */
+   one of them ends the scene.
+   The NS2 Edition builds the same programs for its GPU, so the keys differ: each is the 1.4.3 shader's counterpart at the
+   same place (file, program, stage; games/totk/scripts/ns2_carry_list.py's scanner), in the same order (two where the
+   1.4.3 shader has two builds: 7f2113e2 -> 303a3cb5 / 94fe4f0d, e9fd7b43 -> 4c11d5ed / 48b5b056, a662e313 -> 5d01d7ab /
+   518ecd33; 48c18ae6 is no 1.4.3 shader). Each prefix is one shader of the NS2 Edition's 26,550, a vertex stage of the
+   UI layouts or of main's ui2d / font shaders. A frame on the field at 2560x1440 (2026-12-11, i4-canvas F5371) draws its
+   HUD with nine of them, 6-vertex quads over the whole canvas after the scene, starting with 303a3cb5 as 1.4.3 with
+   7f2113e2. */
 static int mfx_ui_vs(const char *key) {
+#ifdef GAME_TOTK2
+    static const char *const ui[] = {"303a3cb5", "94fe4f0d", "4c11d5ed", "48b5b056", "5d01d7ab", "518ecd33", "0584a3a5", "55bfc0d1", "fbac6156", "81c6c14e", "b30a3b70"};
+#else
     static const char *const ui[] = {"7f2113e2", "e9fd7b43", "a662e313", "16684efc", "3e11cee5", "48c18ae6", "35cbc686", "4872bec9", "9f47ed90"};
+#endif
     for (size_t i = 0; i < sizeof ui / sizeof *ui; i++) if (!strncmp(key, ui[i], 8)) return 1;
     return 0;
 }
@@ -7555,9 +7568,15 @@ static void uw_note_present(const tex_t *t) {
     g_mfx.swap_w = t->d.width; g_mfx.swap_h = t->d.height;
 }
 static int uw_on_canvas(void) { return g_mfx.canvas && R.rt.n > 0 && R.rt.color[0] && R.rt.color[0]->serial == g_mfx.canvas; }
-/* The TOTK_MFX UI vertex shaders and four more that draw UI quads (inventory tab labels, map icons). */
+/* The TOTK_MFX UI vertex shaders and four more that draw UI quads (inventory tab labels, map icons); the NS2 Edition's
+   counterparts as in mfx_ui_vs (1a40e5f5 -> 6e5d9823, agl's common quad, 2117f58b -> f27600e3, 8d4e36d0 -> c1049258,
+   1469983f -> 8e17dc5e). */
 static int uw_ui_vs(const char *vs) {
+#ifdef GAME_TOTK2
+    static const char *const more[] = {"6e5d9823", "f27600e3", "c1049258", "8e17dc5e"};
+#else
     static const char *const more[] = {"1a40e5f5", "2117f58b", "8d4e36d0", "1469983f"};
+#endif
     if (mfx_ui_vs(vs)) return 1;
     for (size_t i = 0; i < sizeof more / sizeof *more; i++) if (!strncmp(vs, more[i], 8)) return 1;
     return 0;
@@ -7874,6 +7893,18 @@ static id<MTL4RenderCommandEncoder> rp_begin_ex(int clear_only) {
 #endif
     }
     else if (uw_ratio()) canvas_learn(pd);   // key 4: the canvas the UI is squeezed in
+#ifndef GAME_OOT
+    /* TOTK_MFX_CAMLOG=<first>-<last frame> with MetalFX off (diagnostic, 2026-12-11: does the camera move by the same
+       amount every frame?): this frame's camera from the G-buffer pass's first draw, the pass MetalFX takes it from;
+       mfx_take_camera logs it. */
+    if (!mfx_enabled() && !g_vr_cam_taken && !g_camlog_taken && camlog_on()) {
+        const tex_t *t0 = R.rt.n > 0 ? R.rt.color[0] : NULL; id<MTLTexture> c0 = t0 ? pd.colorAttachments[0].texture : nil, dt = pd.depthAttachment.texture;
+        if (dt && c0 && dt.pixelFormat == MTLPixelFormatDepth32Float && dt.width == c0.width && dt.height == c0.height && dt.width >= 320) {
+            int nc = 0; for (int i = 0; i < R.rt.n && i < 8; i++) nc += pd.colorAttachments[i].texture != nil;
+            if (nc >= 3) { g_camlog_taken = 1; g_mfx.want_cam = 1; }
+        }
+    }
+#endif
     if (g_eye_pass) eye_note_pass(pd);   // stereo replay: this eye's picture
     g_enc = oot_bar_render_begin(pd);
     args_dirty_all();
@@ -24242,6 +24273,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         static double t0, at = -1, dur; static int st; double now = CACurrentMediaTime();
         if (at < 0) { at = 0; const char *e = getenv("DM_TEST_LINK_STALL"); if (e && sscanf(e, "%lf,%lf", &at, &dur) == 2 && at > 0 && dur > 0) { t0 = now; st = 1; } else at = 0; }
         if (st == 1 && link_on() && now - t0 >= at) { st = 2; mtl_link_pause(1); MLOG("DM_TEST_LINK_STALL：暂停显示节拍 %.1f 秒（帧 %llu）", dur, (unsigned long long)atomic_load(&g_cur_frame)); }
+    if (g_camlog_taken) { g_camlog_taken = 0; g_mfx.want_cam = 0; }   // TOTK_MFX_CAMLOG with MetalFX off: next frame's camera
         else if (st == 2 && now - t0 >= at + dur) { st = 3; mtl_link_pause(0); MLOG("DM_TEST_LINK_STALL：放开显示节拍（帧 %llu）", (unsigned long long)atomic_load(&g_cur_frame)); }
     }
     int ring = -1;
