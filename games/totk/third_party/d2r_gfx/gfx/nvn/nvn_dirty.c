@@ -21,7 +21,8 @@
 #define NVN_DIRTY_SPLIT 0
 #endif
 #else
-#if defined(GAME_BOTW) || defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_OOT) || defined(GAME_POKOPIA)
+#if (defined(GAME_BOTW) || defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_OOT) || defined(GAME_POKOPIA)) && \
+    !defined(GAME_HWDEX)   /* Hyrule Warriors DE (built on games/aocx) keeps the split off, as its port came */
 #define NVN_DIRTY_SPLIT 1
 #else
 #define NVN_DIRTY_SPLIT 0

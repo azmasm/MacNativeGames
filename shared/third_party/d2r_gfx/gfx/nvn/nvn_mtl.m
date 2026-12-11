@@ -250488,6 +250488,50 @@ static int async_shaders(void) { static int on = -1; if (on < 0) on = totk_rt_as
 /* The Maxwell shader program header (after the 0x30-byte NVN header of graphics code): word 0 bit 16 DoesGlobalStore
    (surfaces included), bits 28-31 stream out. Upstream checked it against every MSL that stores, on 20,129 variants.
    Compute is always treated as storing. */
+#if defined(GAME_HWDEX)
+/* HWDE (CHANGELOG section 10): this game uploads every shader with nvnCommandBufferCopyBufferToBuffer into a pool whose
+   flags are CPU_NO_ACCESS | GPU_CACHED | SHADER_CODE, and calls nvnProgramSetShaders right after. mtl_sub_copy logs
+   that write (pend_note) and encodes a Metal blit, so the destination's own memory holds the program only once the log
+   is materialised -- a draw that reads the pointer directly can hash, inspect and translate zeros, which is how a boot
+   handed the translator 512 zero bytes. Every reader of the code before translation therefore goes through
+   pend_materialize, the way the texture-handle read (#6520) and the uniform reads (#10424, #10625) do, and keeps the
+   bytes: the translation may be answered later (prog_resolve, async shaders), when guest memory is no longer what the
+   draw saw. The snapshots are interned by content, as the control sections are (control_intern), so repeated
+   SetShaders of the same shader share one copy and the pointers stay valid for the program's life.
+   probe-gpu-shader-upload is the reproduction; TOTK_PROBE_NEGATIVE=1 there puts the direct read back and must fail. */
+static int g_shader_snap_off;   // probe-gpu-shader-upload negative control only: read guest memory directly
+static const uint8_t *shader_code_snapshot(uint64_t data, uint32_t length) {
+    static const uint8_t **slots; static uint32_t *lens; static size_t cap, used;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    if (g_shader_snap_off) return (const uint8_t *)(uintptr_t)data;
+    uint8_t *want = malloc(length); if (!want) MDIE("shader code snapshot of %u bytes", length);
+    pend_materialize(data, want, length, 0);
+    uint64_t h = 1469598103934665603ull;
+    for (uint32_t i = 0; i < length; i++) h = (h ^ want[i]) * 1099511628211ull;
+    h = (h ^ length) * 1099511628211ull;
+    pthread_mutex_lock(&mu);
+    if (used * 2 >= cap) {
+        size_t ncap = cap ? cap * 2 : 1024;
+        const uint8_t **ns = calloc(ncap, sizeof *ns); uint32_t *nl = calloc(ncap, sizeof *nl);
+        if (!ns || !nl) MDIE("shader code snapshot table");
+        for (size_t i = 0; i < cap; i++) if (slots[i]) {
+            uint64_t k = 1469598103934665603ull;
+            for (uint32_t j = 0; j < lens[i]; j++) k = (k ^ slots[i][j]) * 1099511628211ull;
+            k = (k ^ lens[i]) * 1099511628211ull;
+            size_t at = k & (ncap - 1); while (ns[at]) at = (at + 1) & (ncap - 1);
+            ns[at] = slots[i]; nl[at] = lens[i];
+        }
+        free(slots); free(lens); slots = ns; lens = nl; cap = ncap;
+    }
+    size_t at = h & (cap - 1);
+    while (slots[at] && (lens[at] != length || memcmp(slots[at], want, length))) at = (at + 1) & (cap - 1);
+    if (!slots[at]) { slots[at] = want; lens[at] = length; used++; want = NULL; }
+    const uint8_t *r = slots[at];
+    pthread_mutex_unlock(&mu);
+    free(want);
+    return r;
+}
+#endif
 static int sph_keeps_memory(const uint8_t *code, int st) {
     if (st != 0 && st != 1) return 1;
     uint32_t w0; memcpy(&w0, code + 0x30, 4);
@@ -250504,8 +250548,18 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
     if (have) { lp = p; lser = p->serial; lgen = gen; lpr = have; return have; }
     shmap_load();
     NvProg *o = [NvProg new];
+#if defined(GAME_HWDEX)
+    /* HWDE: one snapshot per stage, taken here (on the submit thread, after the upload copy's op has run) and used by
+       every reader below -- sph_keeps_memory, the key, the dumps and the translator -- so none of them can read a
+       pointer whose bytes are still only a pending write. */
+    const uint8_t *snap[6] = {0}; uint32_t snap_len[6] = {0};
+#endif
     for (unsigned i = 0; i < p->nstage; i++) {   // a stage that stores or streams out keeps every draw of the program
+#if defined(GAME_HWDEX)
+        uint32_t nvn_stage = 0, length = 0; if (!p->sd[i].control || !p->sd[i].data) MDIE("null TOTK shader binary");
+#else
         uint32_t nvn_stage = 0; if (!p->sd[i].control || !p->sd[i].data) MDIE("null TOTK shader binary");
+#endif
         memcpy(&nvn_stage, (const uint8_t *)p->sd[i].control + 0x714, 4);
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
@@ -250513,7 +250567,15 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
         if (nvn_stage >= 2 && nvn_stage <= 4) o->unsupported_graphics_stage = (int)nvn_stage;
 #endif
 #endif
+#if defined(GAME_HWDEX)
+        memcpy(&length, (const uint8_t *)p->sd[i].control + 0x704, 4);
+        if (!length || length > 16 * 1024 * 1024) MDIE("invalid TOTK shader code length %u", length);
+        if (nvn_stage != 5 && length < 0x34) MDIE("TOTK shader code of %u bytes has no program header", length);
+        snap_len[i] = length; snap[i] = shader_code_snapshot(p->sd[i].data, length);
+        o->keeps |= sph_keeps_memory(snap[i], (int)nvn_stage);
+#else
         o->keeps |= sph_keeps_memory((const uint8_t *)(uintptr_t)p->sd[i].data, (int)nvn_stage);
+#endif
 #if defined(GAME_ACNH) || defined(GAME_KIRBY)
 #else
 #if defined(GAME_ODYSSEY)
@@ -250529,13 +250591,25 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
     int defer = async_shaders() && !o->keeps && (!g_prog_for_draw || draw_state_may_skip());
     o->miss_seen = totk_rt_completed();
     for (unsigned i = 0; i < p->nstage; i++) {
+#if defined(GAME_HWDEX)
+        const uint8_t *control=p->sd[i].control;uint32_t length=snap_len[i],nvn_stage=0;
+        const uint8_t *code_bytes=snap[i];
+        if (!control || !code_bytes) MDIE("null TOTK shader binary");
+        memcpy(&nvn_stage,control+0x714,4);
+        // Host NVN GPU addresses are CPU addresses (MemoryPoolGetBufferAddress), read through the pending-write log.
+#else
         const uint8_t *control=p->sd[i].control;uint32_t length=0,nvn_stage=0;
         if (!control || !p->sd[i].data) MDIE("null TOTK shader binary");
         memcpy(&length,control+0x704,4);memcpy(&nvn_stage,control+0x714,4);
         if (!length || length>16*1024*1024) MDIE("invalid TOTK shader code length %u",length);
         // Host NVN GPU addresses are CPU addresses (MemoryPoolGetBufferAddress).
+#endif
         uint8_t md[32];CC_SHA256_CTX ctx;CC_SHA256_Init(&ctx);CC_SHA256_Update(&ctx,control,ctl_key_len(control));
+#if defined(GAME_HWDEX)
+        CC_SHA256_Update(&ctx,code_bytes,length);CC_SHA256_Final(md,&ctx);
+#else
         CC_SHA256_Update(&ctx,(const void *)(uintptr_t)p->sd[i].data,length);CC_SHA256_Final(md,&ctx);
+#endif
         char key[65];for(unsigned j=0;j<32;j++)snprintf(key+2*j,3,"%02x",md[j]);
         // TOTK: stage from control+0x714 (0 vertex, 1 fragment, 5 compute); translation answered from the bound state.
 #if defined(GAME_ACNH)
@@ -250589,18 +250663,35 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // 只在提�
 #endif
         if (getenv("TOTK_CTL_DUMP")) {   // diagnostic: the control section the game hands NVN, per shader (offline shader discovery is checked against it)
             static FILE *df; if (!df) df = fopen(getenv("TOTK_CTL_DUMP"), "a");
+#if defined(GAME_HWDEX)
+            if (df) { uint8_t cm[32]; char ch[65]; const uint8_t *cd = code_bytes; size_t skip = st == 5 ? 0 : 0x30;
+#else
             if (df) { uint8_t cm[32]; char ch[65]; const uint8_t *cd = (const uint8_t *)(uintptr_t)p->sd[i].data; size_t skip = st == 5 ? 0 : 0x30;
+#endif
                 CC_SHA256(cd + skip, (CC_LONG)(length > skip ? length - skip : 0), cm); for (unsigned j = 0; j < 32; j++) snprintf(ch + 2*j, 3, "%02x", cm[j]);
                 fprintf(df, "%s\t%d\t%s\t", key, st, ch); for (int k = 0; k < 0x880; k++) fprintf(df, "%02x", control[k]); fputc('\n', df); fflush(df); } }
+#if defined(GAME_HWDEX)
+        if (getenv("TOTK_CS_PROBE")) { static int nd; if (nd++ < 6) { char b[4096]; size_t o = 0; const uint8_t *cd = code_bytes;
+#else
         if (getenv("TOTK_CS_PROBE")) { static int nd; if (nd++ < 6) { char b[4096]; size_t o = 0; const uint8_t *cd = (const uint8_t *)(uintptr_t)p->sd[i].data;
+#endif
             for (int k = 0x6c0; k < 0x880; k += 4) { uint32_t w; memcpy(&w, control + k, 4); if (w) o += snprintf(b + o, sizeof b - o, " %03x:%x", k, w); }
             o += snprintf(b + o, sizeof b - o, " | code:"); for (int k = 0; k < 0x30; k += 4) { uint32_t w; memcpy(&w, cd + k, 4); o += snprintf(b + o, sizeof b - o, " %x", w); }
             MLOG("[ctl st%d]%s", st, b); } }
+#if defined(GAME_HWDEX)
+        NSString *variant=totk_rt_variant(@(key),st,control,code_bytes,rt_answers(st),rt_local(control,st),defer);
+        if(!variant){o->missing|=1<<st;o->ctl[st]=control;o->code[st]=code_bytes;o->key[st]=@(key);continue;}   // iOS: not translated yet; Mac (async shaders): in the background. Its draws are skipped
+#else
         NSString *variant=totk_rt_variant(@(key),st,control,(const uint8_t *)(uintptr_t)p->sd[i].data,rt_answers(st),rt_local(control,st),defer);
         if(!variant){o->missing|=1<<st;o->ctl[st]=control;o->code[st]=(const uint8_t *)(uintptr_t)p->sd[i].data;o->key[st]=@(key);continue;}   // iOS: not translated yet; Mac (async shaders): in the background. Its draws are skipped
+#endif
         NvShader *sh=shader_get([variant stringByAppendingString:@"_b"],st);
         if(!sh)MDIE("TOTK shader translation/reflection unavailable for %s",variant.UTF8String);
+#if defined(GAME_HWDEX)
+        o->sh[st]=sh; o->ctl[st]=control; o->code[st]=code_bytes; o->key[st]=@(key);
+#else
         o->sh[st]=sh; o->ctl[st]=control; o->code[st]=(const uint8_t *)(uintptr_t)p->sd[i].data; o->key[st]=@(key);
+#endif
         o->sig[st]=stage_sig(st); o->alt[st]=[NSMutableDictionary dictionaryWithObject:sh forKey:@(o->sig[st])];
     }
     if (p->serial) serial_put(p->serial, o);
@@ -252400,6 +252491,11 @@ void mtl_prog_prefetch(const prog_t *p) {
         if (!control || !p->sd[i].data) continue;
         memcpy(&length, control + 0x704, 4); memcpy(&st, control + 0x714, 4);
         if (!length || length > 16 * 1024 * 1024 || (st != 0 && st != 1 && st != 5)) continue;
+#if defined(GAME_HWDEX)
+        /* HWDE: this one reader is not snapshotted. It runs on a background thread, where pend_materialize (the
+           submission's pending-write log) is not valid, it is off unless TOTK_SHADER_PREFETCH=1, and a key read from
+           bytes that are not there yet only warms nothing -- as the note above already says about a reused buffer. */
+#endif
         const void *code = (const void *)(uintptr_t)p->sd[i].data; int stage = (int)st;
         dispatch_async(hq, ^{ @autoreleasepool {
             while (atomic_load(&g_cur_frame) < 1) usleep(50000);   // after the first game frame
@@ -275577,6 +275673,9 @@ int mtl_probe_arg_epoch(void) {
 
 #include "nvn_tex_slots_probe.h"
 #include "nvn_copy_alias_probe.h"
+#if defined(GAME_HWDEX)
+#include "nvn_shader_upload_probe.h"
+#endif
 
 #include "nvn_pool_retire_probe.h"
 #include "nvn_cube_group_probe.h"

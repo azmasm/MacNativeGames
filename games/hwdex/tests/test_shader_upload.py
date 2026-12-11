@@ -13,13 +13,16 @@ import re
 import subprocess
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 HERE = Path(__file__).resolve().parents[1]
 NVN_MTL = HERE / 'third_party/d2r_gfx/gfx/nvn/nvn_mtl.m'
 
 
 def prog_get_body():
-    source = NVN_MTL.read_text()
+    source = game_text(NVN_MTL)
     start = source.index('static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {')
     end = source.index('static int prog_resolve(NvProg *o, int may_skip) {', start)
     return source[start:end]
@@ -31,18 +34,18 @@ class TheProbeIsReachable(unittest.TestCase):
                              ('runtime/gpu_path_probe.m', 'mtl_probe_shader_upload()'),
                              ('third_party/d2r_gfx/gfx/nvn/nvn_mtl.h', 'int mtl_probe_shader_upload(void);'),
                              ('third_party/d2r_gfx/gfx/nvn/nvn_mtl.m', '#include "nvn_shader_upload_probe.h"')):
-            self.assertIn(needle, (HERE / path).read_text(), f'{path} does not reach the probe')
+            self.assertIn(needle, game_text((HERE / path)), f'{path} does not reach the probe')
 
     def test_the_probe_keeps_its_negative_control(self):
         """Without it the reproduction is gone: a probe that only passes proves nothing about the reader it replaced."""
-        probe = (HERE / 'third_party/d2r_gfx/gfx/nvn/nvn_shader_upload_probe.h').read_text()
+        probe = game_text((HERE / 'third_party/d2r_gfx/gfx/nvn/nvn_shader_upload_probe.h'))
         self.assertIn('TOTK_PROBE_NEGATIVE', probe)
         self.assertIn('g_shader_snap_off', probe)
-        self.assertIn('g_shader_snap_off', NVN_MTL.read_text())
+        self.assertIn('g_shader_snap_off', game_text(NVN_MTL))
 
     def test_the_probe_reads_before_committing(self):
         """The reads must happen while the copy is only a logged write: a commit before them tests nothing."""
-        probe = (HERE / 'third_party/d2r_gfx/gfx/nvn/nvn_shader_upload_probe.h').read_text()
+        probe = game_text((HERE / 'third_party/d2r_gfx/gfx/nvn/nvn_shader_upload_probe.h'))
         body = probe[probe.index('mtl_sub_copy('):]
         self.assertLess(body.index('shader_code_snapshot('), body.index('mtl_sub_commit()'),
                         'the snapshot must be taken before the submission is committed')
@@ -65,7 +68,7 @@ class EveryPreTranslationReaderUsesTheSnapshot(unittest.TestCase):
 
     def test_the_snapshot_is_kept_for_the_programs_life(self):
         """prog_resolve re-reads o->code[st] later, when guest memory need not hold the shader any more."""
-        source = NVN_MTL.read_text()
+        source = game_text(NVN_MTL)
         snapshot = source[source.index('static const uint8_t *shader_code_snapshot(uint64_t data, uint32_t length) {'):]
         snapshot = snapshot[:snapshot.index('\n}\n')]
         self.assertIn('pend_materialize(data, want, length, 0)', snapshot)

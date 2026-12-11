@@ -408,7 +408,7 @@ static const int g_devinfo[] = {
 #endif
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
-#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_MK8DX)
+#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_MK8DX) || defined(GAME_HWDEX)
     [0x00] = 53, [0x01] = 311,  // Odyssey 1.3.0 main+0x9414c4 checks 53; +0x9414d0 requires minor >= 311.
 #else
     [0x00] = 55, [0x01] = 15,   // Experimental ABI target: TOTK main+e9d614 requires major 55, minor >= 15. Unsupported functions stop.
@@ -734,11 +734,16 @@ static _Atomic int g_depth_near_minus_w;
 #endif
 #else
 #if defined(GAME_AOCX) || defined(GAME_P5R) || defined(GAME_W3)
-#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_MK8DX)
+#if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_MK8DX) || defined(GAME_HWDEX)
 /* NVN's default depth mode is NEAR_IS_MINUS_W (enum value 0, the OpenGL convention): a device the game never calls
    nvnDeviceSetDepthMode on keeps it. TOTK sets it explicitly; Breath of the Wild never does, and its full-screen copy
    to the swapchain has clip z = -1 (the near plane), which the 0..w convention clipped away: the window stayed magenta
    (botw.md). */
+#if defined(GAME_HWDEX)
+/* Hyrule Warriors: Definitive Edition never calls it either (no 深度模式 line in any boot log, and the symbol is
+   absent from main): its UI vertex shaders emit z = v.z * 2 - 1, which is -1 for the whole 2D layer, so every draw
+   of the menu was clipped and the window stayed black (games/hwdex/CHANGELOG.md section 14). */
+#endif
 static _Atomic int g_depth_near_minus_w = 1;
 #else
 static _Atomic int g_depth_near_minus_w;
@@ -38007,6 +38012,20 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     totk_tl(TL_ACQ_OUT, (uint64_t)*idx, 0);
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
 }
+#if defined(GAME_HWDEX)
+/* NVN 53 (also called by Odyssey 1.3.0): the queue-side acquire. The same wait as nvnWindowAcquireTexture without a
+   sync: it returns once the texture may be drawn into, and every later GPU use of it is ordered after the present copy on
+   the one Metal queue. */
+NVN(nvnQueueAcquireTexture, NVNqueueAcquireTextureResult, NVNqueue *q, NVNwindow *w, int *idx) {
+    (void)q;
+    int ok = h_nvnWindowAcquireTexture(w, NULL, idx) == NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
+    { static int n; win_t *o = (win_t *)w;
+      if (n < 6) { n++; LOG("[nvn] QueueAcquireTexture -> %d (texture serial %llu; swapchain %llu / %llu)", *idx,
+                            (unsigned long long)(*idx >= 0 && *idx < o->ntex ? CTX(o->tex[*idx])->serial : 0),
+                            (unsigned long long)CTX(o->tex[0])->serial, (unsigned long long)(o->ntex > 1 ? CTX(o->tex[1])->serial : 0)); } }
+    return ok ? NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_SUCCESS : NVN_QUEUE_ACQUIRE_TEXTURE_RESULT_NATIVE_ERROR;
+}
+#endif
 #if defined(GAME_ACNH)
 #if defined(GAME_BOTW) || defined(GAME_ODYSSEY) || defined(GAME_KIRBY) || defined(GAME_ACNH)
 /* NVN 53 (also called by Odyssey 1.3.0): the queue-side acquire. The same wait as nvnWindowAcquireTexture without a

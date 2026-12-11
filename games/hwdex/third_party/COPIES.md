@@ -1,5 +1,18 @@
 # Hyrule Warriors: Definitive Edition (hwdex) source provenance
 
+**2026-12-11: no longer a copy (after PR #2526).** This port is built on `games/aocx`'s code the way Breath of the Wild
+is built on `games/totk`'s: its Makefile's `GAME_DEFINE` is `-DGAME_HWDEX=1 -DGAME_AOCX=1`, so every Age of Calamity
+branch applies to it, and its runtime and graphics files are links to the files Age of Calamity links (`shared/runtime`,
+`shared/third_party/d2r_gfx`, `games/totk`). What this port changed sits in those files behind `defined(GAME_HWDEX)`
+(nine files, about 200 lines: `frontend.m`, `gfx_bridge.c`, `gpu_path_probe.m`, `loader.c`, `hle_nvn.c`, `nvn_mtl.h`,
+`nvn_mtl.m`, `totk_contrib_upload.h` and games/totk's `nvn_dirty.c`, where this port keeps `NVN_DIRTY_SPLIT` off as it
+came). Every source this port compiles preprocesses to the same bytes as the copy did, and every other game's too.
+Its own files are only what is really its own: `runtime/game_version.h`, `runtime/game_info.plist`, `dmsh_chain.h`,
+`nvn_shader_upload_probe.h`, `third_party/d2r/patch_nso.py`, `scripts/prepare_runtime.py`, `scripts/pack_romfs_image.py`,
+assets, tests and docs. The Age of Calamity build scripts it carried (`build_aocx.py`, `prepare_aocx_shader_seed.py`, ...)
+are links to games/aocx's; this game's own build path from a player's files is still to be written. The text below is
+the state before this change.
+
 **Incomplete, 2026-12-07.** Everything below this block is still `games/aocx`'s own statement, copied with the files
 and **not yet rewritten for this port**: read it as the donor's, not as this port's. What is true of this port so far:
 

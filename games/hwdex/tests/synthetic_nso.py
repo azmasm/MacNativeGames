@@ -1,6 +1,10 @@
 """A minimal NSO for the rewriter's tests: one function (`mrs x0, tpidr_el0; ret`) with an eh_frame_hdr entry, MOD0,
 and a .bss of the size asked for. Uncompressed segments; no game code or data."""
 import struct
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 TEXT, RO, DATA = 0x0, 0x1000, 0x2000
 FUNC = 0x100

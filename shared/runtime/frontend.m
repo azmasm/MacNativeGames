@@ -5589,7 +5589,11 @@ void runtime_front_run(void(*callback)(void)){
 #elif defined(GAME_W3)
   mng_active_start(@"w3", mng_active_version());
 #else
+#if defined(GAME_HWDEX)
+  mng_active_start(@"hwdex", mng_active_version());
+#else
   mng_active_start(@"aocx", mng_active_version());
+#endif
 #endif
 #endif
   totk_board_start();   /* the leaderboard's rounds (board_upload.h): nothing is sent unless the player turned 我要上榜 on */

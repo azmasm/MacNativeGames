@@ -118,6 +118,9 @@ int mtl_probe_dispatch_chain(void);
 #if defined(GAME_TOMODACHI)
 #else
 int mtl_probe_copy_alias(void);
+#if defined(GAME_HWDEX)
+int mtl_probe_shader_upload(void);   /* HWDE: the shader upload a pending copy still owns (CHANGELOG section 10) */
+#endif
 #endif
 int mtl_probe_layer_merge(void);
 int mtl_probe_cube_merge(void);

@@ -30,6 +30,8 @@ sys.path.insert(0, str(HERE / 'tests'))
 sys.path.insert(0, str(HERE / 'scripts'))
 import synthetic_nso  # noqa: E402
 import ktgl_shaders  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_define, game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 
 def load(path, name):
@@ -50,7 +52,7 @@ def rewriter_deps():
 
 def fixups(folder, name):
     out = {}
-    for line in (folder / f'{name}.fixups.tsv').read_text().splitlines():
+    for line in game_text((folder / f'{name}.fixups.tsv')).splitlines():
         _, key, value = line.split()
         out[key] = int(value, 0)
     return out
@@ -138,7 +140,7 @@ class KtglShaders(unittest.TestCase):
 class JumpTableThroughLr(unittest.TestCase):
     def test_the_index_register_x30_is_read(self):
         # capstone names x30 "lr": add x18, x18, x30, lsl #2 after ldrb w30, [...] is a byte table (main+0x13847dc)
-        text = (HERE / 'third_party/d2r/patch_nso.py').read_text()
+        text = game_text((HERE / 'third_party/d2r/patch_nso.py'))
         self.assertIn("idx = {'lr': 30, 'fp': 29}.get(p.reg_name(p.operands[2].reg)) or num(p.reg_name(p.operands[2].reg))", text)
         if not rewriter_deps():
             self.skipTest('capstone')
@@ -196,18 +198,18 @@ class LeadingPatchArea(unittest.TestCase):
         self.assertTrue(f['PATCH_OFF'] <= target < f['PATCH_OFF'] + f['PATCH_SIZE'], hex(target))
 
     def test_prepare_runtime_and_loader_know_the_layout(self):
-        prepare = (HERE / 'scripts/prepare_runtime.py').read_text()
+        prepare = game_text((HERE / 'scripts/prepare_runtime.py'))
         self.assertIn("image = data[layout['PATCH_LEAD']:]", prepare)
         self.assertIn('.patch_lead={l["PATCH_LEAD"]}ULL', prepare)
-        loader = (HERE / 'runtime/loader.c').read_text()
+        loader = game_text((HERE / 'runtime/loader.c'))
         self.assertIn('m->base=reserved+m->patch_lead;', loader)
         self.assertIn('fseeko(f,(off_t)m->patch_lead,SEEK_SET)', loader)
-        self.assertIn('int64_t patch_off; uint64_t patch_lead, patch_size, image_size;', (HERE / 'runtime/runtime.h').read_text())
+        self.assertIn('int64_t patch_off; uint64_t patch_lead, patch_size, image_size;', game_text((HERE / 'runtime/runtime.h')))
 
 
 class Graphics(unittest.TestCase):
     def test_a_compute_unbind_keeps_the_graphics_program(self):
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_text((NVN / 'nvn_mtl.m'))
         self.assertIn('const prog_t *prog, *cprog;', src)
         self.assertIn('if (stages && !(stages & NVN_SHADER_STAGE_ALL_GRAPHICS_BITS)) return S.prog;', src)
         self.assertIn('if ((bp->stages & NVN_SHADER_STAGE_COMPUTE_BIT) && prog_has_compute(bp->prog)) S.cprog = bp->prog;', src)
@@ -215,16 +217,16 @@ class Graphics(unittest.TestCase):
         self.assertLess(body.index('S.prog = S.cprog;'), body.index('dispatch_bound(dp);\n    S.prog = graphics;'))
 
     def test_a_buffer_copy_owns_its_texture(self):
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_text((NVN / 'nvn_mtl.m'))
         b2t = src[src.index('static void copy_b2t(const p_copy_b2t *c) {'):]
         b2t = b2t[:b2t.index('\n}\n')]
         self.assertIn('gpu_owned_mark(c->tex->serial);', b2t)
         self.assertLess(b2t.index('mtl_addr(c->src'), b2t.index('gpu_owned_mark('))
 
     def test_copy_image_stride(self):
-        hle = (NVN / 'hle_nvn.c').read_text()
+        hle = game_text((NVN / 'hle_nvn.c'))
         self.assertIn('NVN(nvnCommandBufferSetCopyImageStride, void, NVNcommandBuffer *c, ptrdiff_t st) { *REC(c, OP_COPY_STRIDE, p_copy_stride) = (p_copy_stride){st, 1, 0}; }', hle)
-        self.assertEqual((NVN / 'nvn_mtl.m').read_text().count('img = S.copy_image_stride ? (size_t)S.copy_image_stride : row * rows;'), 2)
+        self.assertEqual(game_text((NVN / 'nvn_mtl.m')).count('img = S.copy_image_stride ? (size_t)S.copy_image_stride : row * rows;'), 2)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Foundation')
     def test_c1_beyond_4_kb(self):
@@ -247,12 +249,12 @@ int main(void) { @autoreleasepool {
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / 'p.m').write_text(probe)
             exe = Path(d) / 'p'
-            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-I', str(NVN), '-I', str(NVN / 'include'), str(Path(d) / 'p.m'),
+            build = subprocess.run(['xcrun', 'clang', '-fobjc-arc', *game_define('hwdex'), '-I', str(NVN), '-I', str(NVN / 'include'), str(Path(d) / 'p.m'),
                                     str(NVN / 'nvn_refl.m'), '-framework', 'Foundation', '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr[-2000:])
             out = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual((out.returncode, out.stdout.strip()), (0, 'ok 4352 1'))
-        self.assertIn('- (void)dealloc { free(rf.c1); }', (NVN / 'nvn_mtl.m').read_text())
+        self.assertIn('- (void)dealloc { free(rf.c1); }', game_text((NVN / 'nvn_mtl.m')))
 
 
 class TranslatorAndBuffers(unittest.TestCase):
@@ -265,22 +267,22 @@ class TranslatorAndBuffers(unittest.TestCase):
         link = HERE / 'prebuilt/macos-arm64/totk_xlate'
         totk = ROOT / 'games/totk/prebuilt/macos-arm64'
         self.assertEqual(link.resolve(), (totk / 'totk_xlate').resolve(), 'the Zelda line\'s current translator')
-        self.assertEqual((HERE / 'prebuilt/macos-arm64/totk_xlate.sha256').read_text(), (totk / 'totk_xlate.sha256').read_text())
-        program = (ROOT / 'games/totk/tools/totk_xlate/Program.cs').read_text()
+        self.assertEqual(game_text((HERE / 'prebuilt/macos-arm64/totk_xlate.sha256')), game_text((totk / 'totk_xlate.sha256')))
+        program = game_text((ROOT / 'games/totk/tools/totk_xlate/Program.cs'))
         self.assertIn('if (bytes >= CombinedBase && bytes < CombinedBase + 8 * CombinedSlots && (bytes - CombinedBase) % 8 == 0) return (bytes - CombinedBase) / 8;', program)
 
     def test_a_new_chain_and_its_users(self):
-        chain = re.search(r'#define DMSH_CHAIN "([^"]+)"', (NVN / 'dmsh_chain.h').read_text()).group(1)
+        chain = re.search(r'#define DMSH_CHAIN "([^"]+)"', game_text((NVN / 'dmsh_chain.h'))).group(1)
         self.assertEqual(chain, 'aocx-native-v6-shared-memory', 'no translation made without the kernels\' shared memory is reused')
         # ios/tools/build_ipa.py was removed with this port's iPhone profile (third_party/COPIES.md, 2026-12-09)
         for f in ('scripts/prepare_aocx_shader_seed.py',):
-            self.assertIn(f"CHAIN_CACHE = 'shader-cache/rt-{chain}'", (HERE / f).read_text(), f)
+            self.assertIn(f"CHAIN_CACHE = 'shader-cache/rt-{chain}'", game_text((HERE / f)), f)
         seed = load(HERE / 'scripts/prepare_aocx_shader_seed.py', 'aocx_seed_chain')
         self.assertEqual(seed.runtime_chain(), chain)
-        self.assertIn('seed.CHAIN = runtime_chain()', (HERE / 'scripts/prepare_aocx_shader_seed.py').read_text())
+        self.assertIn('seed.CHAIN = runtime_chain()', game_text((HERE / 'scripts/prepare_aocx_shader_seed.py')))
 
     def test_a_texture_buffer_never_sits_in_another_types_slot(self):
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_text((NVN / 'nvn_mtl.m'))
         guard = 'if (t && t.textureType == MTLTextureTypeTextureBuffer && b->dtt != MTLTextureTypeTextureBuffer) {'
         self.assertIn(guard, src)
         bind = src[src.index(guard):]
@@ -289,7 +291,7 @@ class TranslatorAndBuffers(unittest.TestCase):
     def test_an_integer_texture_buffer_is_read_with_the_declared_class(self):
         # the light grid (R32 / RG32 integer) read through texture_buffer<float>: undefined on Metal, the deferred-lighting
         # loop counts were garbage (the maintainer's run, fragment 3f17774d); a same-bits view of the declared class
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_text((NVN / 'nvn_mtl.m'))
         self.assertIn('{MTLPixelFormatR32Float, MTLPixelFormatR32Uint, MTLPixelFormatR32Sint},', src)
         self.assertIn('{MTLPixelFormatRG32Float, MTLPixelFormatRG32Uint, MTLPixelFormatRG32Sint},', src)
         self.assertIn('{MTLPixelFormatRGBA32Float, MTLPixelFormatRGBA32Uint, MTLPixelFormatRGBA32Sint}};', src)
@@ -317,55 +319,55 @@ class TranslatorAndBuffers(unittest.TestCase):
                 self.assertEqual(rq['local'], [64, 1, 1])
             vs = seed.translation_request('v', 'vs', bytes(control), bytes(0x40), {}, Path(d) / 'code')
             self.assertNotIn('shared', vs, 'compute only')
-        rt = (NVN / 'totk_shader_rt.m').read_text()
+        rt = game_text((NVN / 'totk_shader_rt.m'))
         self.assertIn('#include "compute_shared.h"', rt, 'the shared rule (tests/test_compute_shared_memory.py)')
         self.assertEqual((NVN / 'compute_shared.h').resolve(), (ROOT / 'shared/third_party/d2r_gfx/gfx/nvn/compute_shared.h').resolve())
         self.assertIn('if (stage == 5 && totk_rt_compute_shared_request(control)) rq[@"shared"] = @(totk_rt_compute_shared_request(control));', rt)
-        program = (ROOT / 'games/totk/tools/totk_xlate/Program.cs').read_text()
+        program = game_text((ROOT / 'games/totk/tools/totk_xlate/Program.cs'))
         self.assertIn('public int QueryComputeSharedMemorySize() => _job["shared"] is JsonNode n ? (int)n : 0;', program, 'the translator reads it')
-        service = (ROOT / 'games/totk/tools/totk_xlate/Service.cs').read_text()
+        service = game_text((ROOT / 'games/totk/tools/totk_xlate/Service.cs'))
         self.assertIn('if (Get(rq, "shared") is JsonValue sh) job["shared"] = sh.DeepClone();', service)
 
     def test_the_seed_and_the_host_cap_loops(self):
-        self.assertIn('msl_loop_cap.cap_folder(output)', (HERE / 'scripts/prepare_aocx_shader_seed.py').read_text())
-        self.assertIn('NSString *src = msl_loop_cap(msl);', (NVN / 'nvn_mtl.m').read_text())
+        self.assertIn('msl_loop_cap.cap_folder(output)', game_text((HERE / 'scripts/prepare_aocx_shader_seed.py')))
+        self.assertIn('NSString *src = msl_loop_cap(msl);', game_text((NVN / 'nvn_mtl.m')))
 
 
 class HostAnswers(unittest.TestCase):
     def test_sdk9_entry_point(self):
-        loader = (HERE / 'runtime/loader.c').read_text()
+        loader = game_text((HERE / 'runtime/loader.c'))
         self.assertIn('required("_ZN2nn4init5StartEmmPFvvES2_"))(main_handle,0,loader_ready,module_inits);', loader)
         self.assertNotIn('S2_S2_', loader)
 
     def test_this_games_answers(self):
-        applet = (HERE / 'runtime/applet_host.c').read_text()
+        applet = game_text((HERE / 'runtime/applet_host.c'))
         for name in ('_ZN2nn2oe30InitializeCopyrightFrameBufferEPvm', '_ZN2nn2oe17SetCopyrightImageEPKvmiiiiNS0_16WindowOriginModeE',
                      '_ZN2nn2oe22SetCopyrightVisibilityEb', '_ZN2nn3err9ShowErrorENS0_9ErrorCodeE'):
             self.assertIn(f'"{name}"', applet)
         self.assertIn('static void show_error_code(uint64_t code)', applet, 'ErrorCode comes by value in x0')
-        self.assertIn('{"_ZN2nn3hid18GetNpadJoyHoldTypeEv",get_hold_type}', (HERE / 'runtime/input.c').read_text())
-        services = (HERE / 'runtime/services.c').read_text()
+        self.assertIn('{"_ZN2nn3hid18GetNpadJoyHoldTypeEv",get_hold_type}', game_text((HERE / 'runtime/input.c')))
+        services = game_text((HERE / 'runtime/services.c'))
         self.assertIn('void *movie=runtime_movie_override(name);if(movie)return movie;', services)
         self.assertIn('#define SYSTEM_RESOURCE_BUDGET 0ULL', services)
-        self.assertIn('if (movie_host_tick) movie_host_tick();', (NVN / 'hle_nvn.c').read_text())
+        self.assertIn('if (movie_host_tick) movie_host_tick();', game_text((NVN / 'hle_nvn.c')))
 
     def test_headless_layer(self):
-        front = (HERE / 'runtime/frontend.m').read_text()
+        front = game_text((HERE / 'runtime/frontend.m'))
         self.assertIn('static void vi_initialize(void){headless_layer();', front)
         self.assertIn('if(metalLayer||!getenv("TOTK_HEADLESS"))return;', front)
 
     def test_a_headless_run_ends_after_the_gpu(self):
         # runs killed in the middle of GPU work left the GPU busy and its memory held (2026-11-22): "close", SIGTERM and
         # SIGINT end a headless run after the submitted work completes (mtl_quiesce), at most 10 s later
-        front = (HERE / 'runtime/frontend.m').read_text()
+        front = game_text((HERE / 'runtime/frontend.m'))
         close = front[front.index('static void *headless_close(void *arg){'):front.index('static int headlessSignalPipe')]
         self.assertLess(close.index('int ok=mtl_quiesce(10000000000ull);'), close.index('_exit(ok?0:4);'))
         self.assertIn('signal(SIGTERM,headless_signal);signal(SIGINT,headless_signal);', front)
         self.assertIn('if(getenv("TOTK_HEADLESS")){pthread_t t;if(!pthread_create(&t,NULL,headless_close,NULL))', front)
-        self.assertIn('int mtl_quiesce(uint64_t timeout_ns) { return mtl_wait(g_fence, timeout_ns); }', (NVN / 'nvn_mtl.m').read_text())
+        self.assertIn('int mtl_quiesce(uint64_t timeout_ns) { return mtl_wait(g_fence, timeout_ns); }', game_text((NVN / 'nvn_mtl.m')))
 
     def test_gpu_hang_guard(self):
-        src = (NVN / 'nvn_mtl.m').read_text()
+        src = game_text((NVN / 'nvn_mtl.m'))
         wait = src[src.index('int mtl_wait(uint64_t fence, uint64_t timeout_ns) {'):]
         wait = wait[:wait.index('\n}\n')]
         self.assertIn('if (timeout_ns == UINT64_MAX && gpu_hang_s())', wait)
@@ -374,7 +376,7 @@ class HostAnswers(unittest.TestCase):
         self.assertEqual(src.count('gpu_ring_note('), 3, 'draws and dispatches are noted for the report')
 
     def test_the_movies_link_libvpx(self):
-        make = (HERE / 'Makefile').read_text()
+        make = game_text((HERE / 'Makefile'))
         self.assertIn('$(VPX_PREFIX)/lib/libvpx.a', make)
         self.assertIn('-DGAME_HWDEX=1', make)
 
@@ -393,7 +395,7 @@ class AddOnContent(unittest.TestCase):
         self.mod = load(HERE / 'scripts/extract_dlc.py', 'aocx_dlc')
 
     def test_pins_and_indexes(self):
-        pins = json.loads((HERE / 'assets/expected-dlc.json').read_text())['addons']
+        pins = json.loads(game_text((HERE / 'assets/expected-dlc.json')))['addons']
         self.assertEqual(sorted(pins), ['1', '2', '3', '4'])
         for index, pin in pins.items():
             self.assertEqual(int(pin['title'], 16) - self.mod.AOC_BASE, int(index))
@@ -413,7 +415,7 @@ class ZeldaLine(unittest.TestCase):
                 self.assertNotIn('nxnative', str(f.readlink()), f)
                 self.assertNotIn('games/aoc/', str(f.resolve()), f)
         for f in (HERE / 'scripts').glob('*.py'):
-            self.assertNotIn('games/aoc/', f.read_text(), f)
+            self.assertNotIn('games/aoc/', game_text(f), f)
 
     def test_runtime_links_the_shared_files(self):
         # Until 2026-11-25 this compared the links with those of the port this runtime was copied from, which has left
@@ -425,13 +427,13 @@ class ZeldaLine(unittest.TestCase):
             self.assertTrue(f.resolve().is_file(), f.name)
         for name in ('movie_host.c', 'movie_pace.h', 'audio_out.c'):
             self.assertEqual((HERE / 'runtime' / name).resolve(), (ROOT / 'shared/runtime' / name).resolve())
-        self.assertIn('defined(GAME_AOCX)', (ROOT / 'shared/runtime/offline_host.c').read_text())
+        self.assertIn('defined(GAME_AOCX)', game_text((ROOT / 'shared/runtime/offline_host.c')))
 
     def test_game_switch(self):
-        self.assertIn('#define GAME_HWDEX 1', (HERE / 'runtime/game_version.h').read_text())
-        self.assertIn('mng_active_start(@"hwdex"', (HERE / 'runtime/frontend.m').read_text())
-        self.assertIn('org.macnativegames.hwdex-native', (HERE / 'runtime/game_info.plist').read_text())
-        pins = json.loads((HERE / 'assets/expected-1.0.1.json').read_text())
+        self.assertIn('#define GAME_HWDEX 1', game_text((HERE / 'runtime/game_version.h')))
+        self.assertIn('mng_active_start(@"hwdex"', game_text((HERE / 'runtime/frontend.m')))
+        self.assertIn('org.macnativegames.hwdex-native', game_text((HERE / 'runtime/game_info.plist')))
+        pins = json.loads(game_text((HERE / 'assets/expected-1.0.1.json')))
         self.assertEqual((pins['title_id'], pins['version_raw']), ('0100AE00096EA000', 65536))
 
 
@@ -443,7 +445,7 @@ class SeedTool(unittest.TestCase):
         self.mod = load(HERE / 'scripts/prepare_aocx_shader_seed.py', 'aocx_seed')
 
     def test_runs_the_zelda_lines_tool(self):
-        text = (HERE / 'scripts/prepare_aocx_shader_seed.py').read_text()
+        text = game_text((HERE / 'scripts/prepare_aocx_shader_seed.py'))
         self.assertIn("GAME.parent / 'odyssey/scripts/prepare_odyssey_shader_seed.py'", text, 'the tool is run, not copied')
         self.assertNotIn('def prepare(', text)
         with tempfile.TemporaryDirectory() as d:
@@ -465,9 +467,9 @@ class SeedTool(unittest.TestCase):
             (out / 'shader-keys.json').write_text('{}')
             (out / 'seed-manifest.json').write_text(json.dumps({'chain': 'c', 'files': {}}))
             self.assertEqual(self.mod.finish(out, 'c'), 1)
-            self.assertIs(json.loads((out / f'{"a" * 64}.variants').read_text())[0]['depth_minus_w'], False)
+            self.assertIs(json.loads(game_text((out / f'{"a" * 64}.variants')))[0]['depth_minus_w'], False)
             self.assertFalse((out / 'shader-keys.json').exists(), 'the importer refuses it')
-            self.assertEqual(set(json.loads((out / 'seed-manifest.json').read_text())['files']),
+            self.assertEqual(set(json.loads(game_text((out / 'seed-manifest.json')))['files']),
                              {f'{"a" * 64}.variants', f'{v}_b.json', f'{v}_b.metal'})
 
     def test_rules_are_the_macs_vertex_layouts(self):

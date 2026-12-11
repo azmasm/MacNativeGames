@@ -1,5 +1,8 @@
 /* Bind the donor graphics interface to this native runtime, without donor game hooks. */
 #include "runtime.h"
+#if defined(GAME_HWDEX)
+#include "game_version.h"   /* GAME_LOG, for the dump hook's line */
+#endif
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #include <stdio.h>
@@ -136,6 +139,41 @@ __attribute__((used,section("__DATA,psvgfx"))) static const GfxEntry alloc_entry
 __attribute__((used,section("__DATA,psvgfx"))) static const GfxEntry dev_alloc_entry={"_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",graphics_dev_allocator,"game diagnostic allocator callbacks"};
 #else
 __attribute__((used,section("__DATA,totkgfx"))) static const GfxEntry init_entry={"_ZN2nv18InitializeGraphicsEPvm",graphics_initialize,"native Metal context"};
+#if defined(GAME_HWDEX)
+/* The two readers of the object nv::InitializeGraphics would have built. graphics_initialize above replaces it with a
+   Metal context and never builds that object, so the SDK's own readers find it zero: Hyrule Warriors: Definitive
+   Edition's first boot died on a null read inside sdk+0x24a500, the internal helper that sdk's own
+   nv::GetGraphicsMemoryInfo (sdk+0x2462e0) calls with bl -- not an inlined call, and the hook below does fire: the
+   loader consults runtime_override for every symbolic relocation BEFORE any module's own definition (loader.c:256,
+   above lines 262-263), and main reaches both through PLT stubs at +0x600b80 and +0x600b90 whose JUMP_SLOT
+   relocations name these two symbols. Nothing was overridden before, so the slots bound to sdk's code; that is all
+   that was missing. The two calls are consecutive in main (+0x2abf3c and +0x2abf40), so taking over one alone only
+   moves the fault to the other. The crash and the pair of readers are a finding of this repository's nxnative-derived
+   port of this game (games/hwde, 2026-11-30); nothing of its implementation is used here.
+
+   The contract, read off this SDK's own code rather than assumed: the helper fills a 16-byte scratch with four int32,
+   and sdk+0x246304..0x246320 sign-extends each into a 64-bit field at the caller's buffer +0, +8, +0x10 and +0x18.
+   So nv::MemoryInfo is 32 bytes, four signed 64-bit fields, each of which must fit in an int32 to be what the SDK
+   would have produced. Exactly 32 bytes are written and no more.
+
+   All four are reported as zero. That is not a placeholder standing in for the device's memory: it states that the
+   figures are NOT AVAILABLE, because the driver they describe is not present -- NVN is a host null device and the
+   graphics context is Metal's. Reporting plausible numbers derived from the host's heap would be inventing a reading
+   of hardware nobody measured. It is safe to report nothing here because the game reads nothing back, measured in its
+   own code: the caller is main+0x2abb40, 419 instructions, which passes the buffer at sp+0xa68 and in the whole
+   function never stores that address and never loads from sp+0xa60..0xa8f. If a consumer ever appears, this stops
+   being safe, and the int32 range above is the constraint on whatever replaces the zeros. */
+#define NV_MEMINFO_FIELDS 4
+static void graphics_memory_info(void *out){
+ if(!out)return;                                 /* sdk's own version faults on null; refusing is not worse */
+ int64_t *field=out;for(int i=0;i<NV_MEMINFO_FIELDS;i++)field[i]=0;
+}
+static void graphics_memory_info_dump(void){
+ fprintf(stderr,"[" GAME_LOG "] nv::DumpGraphicsMemoryInfo: no driver figures to dump (the graphics context is Metal's)\n");
+}
+__attribute__((used,section("__DATA,totkgfx"))) static const GfxEntry meminfo_entry={"_ZN2nv21GetGraphicsMemoryInfoEPNS_10MemoryInfoE",graphics_memory_info,"no driver to ask: four fields reported as unavailable (zero), not as device memory"};
+__attribute__((used,section("__DATA,totkgfx"))) static const GfxEntry meminfo_dump_entry={"_ZN2nv22DumpGraphicsMemoryInfoEv",graphics_memory_info_dump,"the same object does not exist to dump"};
+#endif
 __attribute__((used,section("__DATA,totkgfx"))) static const GfxEntry alloc_entry={"_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",graphics_allocator,"game allocator callbacks"};
 __attribute__((used,section("__DATA,totkgfx"))) static const GfxEntry dev_alloc_entry={"_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",graphics_dev_allocator,"game diagnostic allocator callbacks"};
 #endif

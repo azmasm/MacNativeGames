@@ -25,6 +25,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 HERE = Path(__file__).resolve().parents[1]
 PATCH_NSO = HERE / 'third_party/d2r/patch_nso.py'
@@ -34,7 +37,7 @@ IMG_SIZE = 0x400000
 
 def recognizer():
     """ldrsw_table, num and FLAG_SETTERS lifted out of patch_nso.py's source into a namespace of their own."""
-    tree = ast.parse(PATCH_NSO.read_text())
+    tree = ast.parse(game_text(PATCH_NSO))
     want = {'ldrsw_table', 'num'}
     pieces = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in want]
     flags = [n for n in tree.body if isinstance(n, ast.Assign)

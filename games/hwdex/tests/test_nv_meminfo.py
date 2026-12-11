@@ -18,6 +18,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
+from game_build import game_text  # noqa: E402  a game's file as the game compiles it (unification)
 
 HERE = Path(__file__).resolve().parents[1]
 GET = '_ZN2nv21GetGraphicsMemoryInfoEPNS_10MemoryInfoE'
@@ -31,7 +34,7 @@ class TheLoaderPicksTheHost(unittest.TestCase):
         Both symbols are defined in sdk. If the module's definition won, the entries would be dead code and the host
         would have to intercept somewhere else.
         """
-        loader = (HERE / 'runtime/loader.c').read_text()
+        loader = game_text((HERE / 'runtime/loader.c'))
         override = loader.index('p=runtime_override(')
         module_own = min(loader.index('p=runtime_symbol(s->name)'),
                          loader.index("p=s->defined?(s->value<m->key_off?m->base+s->value:NULL)"))
@@ -39,20 +42,20 @@ class TheLoaderPicksTheHost(unittest.TestCase):
                         'runtime_override must be consulted before a module\'s own definition')
 
     def test_runtime_override_reaches_the_graphics_table(self):
-        self.assertIn('runtime_gfx_override(name)', (HERE / 'runtime/services.c').read_text())
+        self.assertIn('runtime_gfx_override(name)', game_text((HERE / 'runtime/services.c')))
         self.assertIn('getsectiondata(&_mh_execute_header,"__DATA","totkgfx"',
-                      (HERE / 'runtime/gfx_bridge.c').read_text())
+                      game_text((HERE / 'runtime/gfx_bridge.c')))
 
     def test_both_readers_have_an_entry(self):
         """main calls them at +0x2abf3c and +0x2abf40; answering one alone moves the fault to the other."""
-        bridge = (HERE / 'runtime/gfx_bridge.c').read_text()
+        bridge = game_text((HERE / 'runtime/gfx_bridge.c'))
         for mangled in (GET, DUMP):
             self.assertIn(f'static const GfxEntry', bridge)
             self.assertRegex(bridge, r'GfxEntry \w+=\{"' + re.escape(mangled) + r'",')
 
     def test_the_zeros_are_stated_as_unavailable_not_as_device_memory(self):
         """The audit's condition on keeping a 32-byte zero answer: it must say the figures are not available."""
-        bridge = (HERE / 'runtime/gfx_bridge.c').read_text()
+        bridge = game_text((HERE / 'runtime/gfx_bridge.c'))
         why = re.search(r'GfxEntry \w+=\{"' + re.escape(GET) + r'",\w+,"([^"]*)"', bridge)
         self.assertIsNotNone(why, 'the Get entry must carry a reason')
         self.assertIn('unavailable', why.group(1))
@@ -64,7 +67,7 @@ class WhatItWrites(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        body = (HERE / 'runtime/gfx_bridge.c').read_text()
+        body = game_text((HERE / 'runtime/gfx_bridge.c'))
         match = re.search(r'#define NV_MEMINFO_FIELDS.*?^static void graphics_memory_info\(void \*out\)\{.*?^\}',
                           body, re.S | re.M)
         if not match:
@@ -116,13 +119,13 @@ class TheSharedToken(unittest.TestCase):
     """The audit's point on the four shared lines: check the token selects the implementation, not just that it links."""
 
     def test_game_hwdex_selects_the_offline_services(self):
-        source = (HERE.parents[1] / 'shared/runtime/offline_host.c').read_text()
+        source = game_text((HERE.parents[1] / 'shared/runtime/offline_host.c'))
         gate = next(line for line in source.splitlines() if line.startswith('#if defined(GAME_NS2)'))
         self.assertIn('defined(GAME_HWDEX)', gate)
         body = source[source.index(gate):]
         self.assertIn('runtime_offline_override', body,
                       'the gated region must be the one that defines runtime_offline_override')
-        self.assertIn('#define GAME_HWDEX 1', (HERE / 'runtime/game_version.h').read_text())
+        self.assertIn('#define GAME_HWDEX 1', game_text((HERE / 'runtime/game_version.h')))
 
     def test_game_hwdex_registers_the_result_returning_open_preselected_user(self):
         """The account fix: the token must select the variant this SDK's own code returns, not leave the call unanswered.
@@ -131,7 +134,7 @@ class TheSharedToken(unittest.TestCase):
         host variant is the one that may be registered. Before this, nothing answered the call, sdk's own ran, and it
         aborted on a preselected Uid its account-state block never gets on this host.
         """
-        source = (HERE.parents[1] / 'shared/runtime/account.c').read_text()
+        source = (HERE.parents[1] / 'shared/runtime/account.c').read_text()   # the shared file's own gates
         gate = source[source.index('#if defined(GAME_HWDEX)'):]
         entry = gate[:gate.index('#endif')]
         self.assertIn('_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE', entry)
