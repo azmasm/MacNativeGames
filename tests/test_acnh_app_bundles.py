@@ -342,5 +342,39 @@ class ShaderData(Temp):
                       'and reads the warm-up list from Contents/MacOS/shader-seed (nvn_mtl.m warm_start)')
 
 
+class PinnedTranslator(unittest.TestCase):
+    """games/acnh/prebuilt/macos-arm64/totk_xlate is a link to games/mvdk's byte-identical translator (unification): the host
+    build follows it inside the repository only, to a regular file of the pinned SHA-256 (2026-12-12: an express update
+    stopped with "missing regular input" on the link)."""
+
+    def test_the_repository_link_names_the_pinned_regular_file(self):
+        host = load('acnh_build_host_translator', 'games/acnh/build_host.py')
+        real = host.pinned_translator()
+        self.assertTrue(real.is_file() and not real.is_symlink())
+        self.assertTrue(real.is_relative_to(ROOT.resolve()))
+        pin = (ROOT / 'games/acnh/prebuilt/macos-arm64/totk_xlate.sha256').read_text().split()[0]
+        self.assertEqual(hashlib.sha256(real.read_bytes()).hexdigest(), pin)
+
+    def test_a_link_out_of_the_repository_or_another_file_is_refused(self):
+        host = load('acnh_build_host_translator2', 'games/acnh/build_host.py')
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t).resolve(); root = t / 'repo'; here = root / 'games/acnh'
+            folder = here / 'prebuilt/macos-arm64'; folder.mkdir(parents=True)
+            body = b'translator bytes'
+            (folder / 'totk_xlate.sha256').write_text(hashlib.sha256(body).hexdigest() + '  totk_xlate\n')
+            (t / 'outside').write_bytes(body)
+            (folder / 'totk_xlate').symlink_to(t / 'outside')
+            with self.assertRaisesRegex(ValueError, 'outside the repository'):
+                host.pinned_translator(here, root)
+            (folder / 'totk_xlate').unlink()
+            other = root / 'games/mvdk/prebuilt/macos-arm64'; other.mkdir(parents=True)
+            (other / 'totk_xlate').write_bytes(b'another translator')
+            (folder / 'totk_xlate').symlink_to('../../../mvdk/prebuilt/macos-arm64/totk_xlate')
+            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                host.pinned_translator(here, root)
+            (other / 'totk_xlate').write_bytes(body)
+            self.assertEqual(host.pinned_translator(here, root), (other / 'totk_xlate').resolve())
+
+
 if __name__ == '__main__':
     unittest.main()
