@@ -34,7 +34,7 @@ void runtime_gpu_path_probe(const char *which) {
         !strcmp(which, "probe-gpu-anomaly") ? "same-queue GPU readback detects known flash, captures adjacent frames, respects runtime toggles and ignores nonconsecutive frames" :
         !strcmp(which, "probe-gpu-tex-slots") ? "production texture/sampler slot cache: uniform-only changes, program switches, changed handles and descriptors, resource replacement, 2D-to-array views, typed buffers, unbound slots, passes/submissions and shadow comparisons" :
         !strcmp(which, "probe-gpu-arg-epoch") ? "argument epoch reuse across programs; UBO/storage/registry/serial/pass/submission invalidation; snapshot retirement and shadow validation" :
-        !strcmp(which, "probe-gpu-vertex-streams") ? "active vertex streams match production descriptors: unused poison bindings, remapped streams, zero-input fallback, GPU pixel equivalence" :
+        !strcmp(which, "probe-gpu-vertex-streams") ? "active vertex streams match production descriptors: unused poison bindings, remapped streams, absent-input fallback (float (0, 0, 0, 1), integer zeros), GPU pixel equivalence" :
 #if defined(GAME_OOT)
         !strcmp(which, "probe-gpu-fout") ? "colour outputs reach their render targets as the bits the code wrote whatever type the MSL declares: a float output on RGBA8_UI, a uint output on RGBA8_UNORM" :
 #else
